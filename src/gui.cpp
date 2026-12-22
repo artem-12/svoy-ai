@@ -1208,12 +1208,14 @@ static void LayoutTab() {
     Place(gHBtnBuy,       24, 436, 420, 34, false);
     Place(gHBtnActivate,  24, 474, 420, 34, false);
     Place(gHBtnRemoveKey, 24, 512, 420, 34, false);
+    Place(gHAbout,       24, 440, 900, 156, set);
 #else
     Place(gHBtnBuy,       24, 436, 420, 34, set);
-    Place(gHBtnActivate,  24, 474, 420, 34, set);
-    Place(gHBtnRemoveKey, 24, 512, 420, 34, set);
+    // кнопки ключа убраны по просьбе пользователя
+    Place(gHBtnActivate,  24, 474, 420, 34, false);
+    Place(gHBtnRemoveKey, 24, 512, 420, 34, false);
+    Place(gHAbout,       24, 480, 900, 156, set);
 #endif
-    Place(gHAbout,       24, 556, 900, 156, set);
 }
 
 // ------------------------------------------------------------------ chat input subclass (Enter = отправить)
@@ -1493,6 +1495,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (LOWORD(w) >= 200 && LOWORD(w) < 203) {
                 gTab = LOWORD(w) - 200;
                 LayoutTab();
+                InvalidateRect(gHMain, NULL, TRUE);   // полная перерисовка (сброс зависитей рамки скрытых полей)
                 return 0;
             }
             break;
