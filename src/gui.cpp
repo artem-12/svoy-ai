@@ -37,6 +37,18 @@
 #define EM_SETBKGNDCOLOR 0x0487
 #endif
 
+// Отключение визуальных стилей у отдельных контролов — убирает тонкие рамки-полоски.
+// Загрузка через GetProcAddress (в MinGW libuxtheme может не экспортировать SetWindowThemeW).
+typedef HRESULT(WINAPI* PFN_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
+static PFN_SetWindowTheme g_pSetWindowTheme = NULL;
+static void NoTheme(HWND h) {
+    if (!g_pSetWindowTheme) {
+        HMODULE u = LoadLibraryW(L"uxtheme.dll");
+        if (u) g_pSetWindowTheme = (PFN_SetWindowTheme)GetProcAddress(u, "SetWindowThemeW");
+    }
+    if (g_pSetWindowTheme) g_pSetWindowTheme(h, L"", L"");
+}
+
 // ------------------------------------------------------------------ constants
 
 static const wchar_t* APP_NAME     = L"Свой ИИ";
@@ -306,10 +318,9 @@ static std::wstring Trim(const std::wstring& s) {
     return s.substr(a, b - a + 1);
 }
 static std::wstring GB(long long bytes) {
-    wchar_t buf[64];
-    swprintf(buf, 64, L"%.1f %s", (double)bytes / 1073741824.0,
-             gLang == 0 ? L"ГБ" : L"GB");
-    return buf;
+    wchar_t num[32];
+    swprintf(num, 32, L"%.1f", (double)bytes / 1073741824.0);
+    return std::wstring(num) + (gLang == 0 ? L" ГБ" : L" GB");
 }
 
 static bool WriteFileBytes(const std::wstring& path, const std::string& data) {
@@ -1268,6 +1279,18 @@ static LRESULT CALLBACK ChatInputProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return CallWindowProcW(gOrigChatInput, h, m, w, l);
 }
 
+// Комбобокс выбора модели: тёмный фон выбранного элемента и списка.
+static WNDPROC gOrigComboProc = NULL;
+static LRESULT CALLBACK ComboProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_CTLCOLORSTATIC || m == WM_CTLCOLORLISTBOX || m == WM_CTLCOLOREDIT) {
+        HDC dc = (HDC)w;
+        SetTextColor(dc, C_TEXT);
+        SetBkColor(dc, C_EDIT);
+        return (LRESULT)gBrushEdit;
+    }
+    return CallWindowProcW(gOrigComboProc, h, m, w, l);
+}
+
 // ------------------------------------------------------------------ rounded edit borders (parent paint)
 
 static void DrawEditBorder(HDC hdc, HWND hEdit) {
@@ -1353,6 +1376,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP,
             16, 632, 744, 80, h, NULL, hi, NULL);
         SendMessageW(gHChatInput, WM_SETFONT, (WPARAM)gFont, TRUE);
+        NoTheme(gHChatInput);
         gOrigChatInput = (WNDPROC)SetWindowLongPtrW(gHChatInput, GWLP_WNDPROC, (LONG_PTR)ChatInputProc);
         int biSend = AddBtn(BK_PRIMARY, L"Отправить\n(Enter)");
         gHChatSend = MakeBtn(hi, 772, 632, 176, 80, IDC_CHAT_SEND, biSend, BK_PRIMARY);
@@ -1362,6 +1386,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP,
             16, 100, 932, 300, h, NULL, hi, NULL);
         SendMessageW(gHSumIn, WM_SETFONT, (WPARAM)gFont, TRUE);
+        NoTheme(gHSumIn);
         int biSum = AddBtn(BK_PRIMARY, L"Сделать саммари (Pro)");
         gHSumBtn = MakeBtn(hi, 16, 412, 260, 36, IDC_SUM_MAKE, biSum, BK_PRIMARY);
         gHSumOut = CreateWindowExW(0, L"EDIT", L"",
@@ -1369,6 +1394,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             WS_VSCROLL | WS_TABSTOP,
             16, 460, 932, 260, h, NULL, hi, NULL);
         SendMessageW(gHSumOut, WM_SETFONT, (WPARAM)gFont, TRUE);
+        NoTheme(gHSumOut);
 
         // --- вкладка «Настройки»
         gHSrvStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 104, 900, 22, h, NULL, hi, NULL);
@@ -1386,9 +1412,16 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         gHModelLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 216, 120, 22, h, NULL, hi, NULL);
         SendMessageW(gHModelLabel, WM_SETFONT, (WPARAM)gFont, TRUE);
         gHModelCombo = CreateWindowExW(0, L"COMBOBOX", L"",
-            WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST | WS_TABSTOP,
+            WS_CHILD | WS_VSCROLL | CBS_DROPDOWN | WS_TABSTOP,
             150, 214, 430, 220, h, NULL, hi, NULL);
         SendMessageW(gHModelCombo, WM_SETFONT, (WPARAM)gFont, TRUE);
+        NoTheme(gHModelCombo);
+        gOrigComboProc = (WNDPROC)SetWindowLongPtrW(gHModelCombo, GWLP_WNDPROC, (LONG_PTR)ComboProc);
+        {   // сделать блок-редактор read-only (выбор только из списка)
+            COMBOBOXINFO ci; memset(&ci, 0, sizeof(ci)); ci.cbSize = sizeof(ci);
+            if (GetComboBoxInfo(gHModelCombo, &ci) && ci.hwndItem)
+                SendMessageW(ci.hwndItem, EM_SETREADONLY, (WPARAM)TRUE, 0);
+        }
 #endif
         gHTempLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 216, 180, 22, h, NULL, hi, NULL);
         gHCtxLabel  = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 248, 180, 22, h, NULL, hi, NULL);
@@ -1402,6 +1435,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SendMessageW(gHTempEdit, WM_SETFONT, (WPARAM)gFont, TRUE);
         SendMessageW(gHCtxEdit, WM_SETFONT, (WPARAM)gFont, TRUE);
         SendMessageW(gHMaxTokEdit, WM_SETFONT, (WPARAM)gFont, TRUE);
+        NoTheme(gHTempEdit);
+        NoTheme(gHCtxEdit);
+        NoTheme(gHMaxTokEdit);
 
         int biDl = AddBtn(BK_SECONDARY, L"Скачать модель (Qwen2.5-7B, ~4.4 ГБ)");
         gHBtnDownload = MakeBtn(hi, 24, 360, 420, 34, IDC_DOWNLOAD, biDl, BK_SECONDARY);
@@ -1480,6 +1516,14 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             SetBkColor(dc, C_BG);
             return (LRESULT)gBrushBg;
         }
+#ifdef SVoyAI_PRO
+        // комбобокс выбора модели и его дочерний статик — тёмный фон
+        if (ctrl == gHModelCombo || (ctrl && GetParent(ctrl) == gHModelCombo)) {
+            SetTextColor(dc, C_TEXT);
+            SetBkColor(dc, C_EDIT);
+            return (LRESULT)gBrushEdit;
+        }
+#endif
         SetTextColor(dc, C_MUTED);
         SetBkColor(dc, C_BG);
         return (LRESULT)gBrushBg;

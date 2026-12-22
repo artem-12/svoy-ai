@@ -35,7 +35,7 @@ $flags = @('-O2','-std=gnu++17','-static','-mwindows','-municode','-DUNICODE','-
            '-o', $outExe)
 if ($Pro) { $flags += @('-D','SVoyAI_PRO') }
 $libs = @('-lcomctl32','-lshell32','-lshlwapi','-luuid','-lole32','-ladvapi32','-lcomdlg32',
-          '-lgdiplus','-ldwmapi','-luser32','-lgdi32')
+          '-lgdiplus','-ldwmapi','-luser32','-lgdi32','-luxtheme')
 
 Write-Host 'compiling ...'
 $cargs = ($flags -join ' ') + ' ' + (($srcs) -join ' ') + ' ' + ($libs -join ' ')
