@@ -53,7 +53,7 @@ static void NoTheme(HWND h) {
 // ------------------------------------------------------------------ constants
 
 static const wchar_t* APP_NAME     = L"Свой ИИ";
-static const wchar_t* APP_VERSION  = L"1.2";   // ← синхронно: app.rc / app.manifest / setup.iss
+static const wchar_t* APP_VERSION  = L"1.3";   // ← синхронно: app.rc / app.manifest / setup.iss
 static const int       SERVER_PORT = 8765;
 
 // TODO: заменить на страницу вашего магазина (Gumroad / Payhip / свой сайт).
@@ -115,7 +115,7 @@ static const wchar_t* SUM_PROMPT() { return gLang == 0 ? SUM_PROMPT_RU : SUM_PRO
 // ------------------------------------------------------------------ globals
 
 static HWND gHMain, gHTitle, gHStatus;
-static HWND gHChatLog, gHChatInput, gHChatSend;
+static HWND gHChatLog, gHChatInput, gHChatSend, gHTokLabel;
 static HWND gHSumIn, gHSumBtn, gHSumOut;
 static HWND gHSrvStatus, gHModelState, gHLicStatus, gHAbout;
 static HWND gHBtnDownload, gHBtnRestart, gHBtnBuy, gHBtnActivate, gHBtnRemoveKey;
@@ -130,6 +130,7 @@ static bool gPro = false;
 static double gTemp = 0.7;         // температура сэмплирования (0..2)
 static int    gCtx = 4096;         // размер контекста модели (токенов)
 static int    gMaxTok = 1200;      // максимум токенов в ответе
+static int    gTokIn = 0, gTokOut = 0;   // токены последнего запроса (вход/выход)
 static std::wstring gModelSel;     // выбранная модель; пусто = авто-поиск
 static bool gServerReady = false;
 static bool gBusy = false;
@@ -145,6 +146,7 @@ static std::vector<std::pair<std::wstring, std::wstring>> gHistory;
 #define WM_APP_CHUNK     (WM_APP + 2)
 #define WM_APP_DONE      (WM_APP + 3)
 #define WM_APP_NO_MODEL  (WM_APP + 4)
+#define WM_APP_TOK       (WM_APP + 5)
 
 enum { IDC_CHAT_SEND = 101, IDC_SUM_MAKE = 102,
        IDC_DOWNLOAD = 110, IDC_RESTART = 111, IDC_BUY = 112,
@@ -200,7 +202,9 @@ static LRESULT CALLBACK BtnProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 static double gScale = 1.0;                 // масштаб интерфейса (DPI/96)
-static int S(int v) { return (int)(v * gScale + 0.5); }   // отмасштабировать координату
+static double gWinScale = 1.0;              // доп. масштаб под текущий размер окна
+static int gBaseClientW = 0, gBaseClientH = 0;  // эталонная клиентская область (при создании)
+static int S(int v) { return (int)(v * gScale * gWinScale + 0.5); }   // отмасштабировать координату
 
 static void DrawButton(DRAWITEMSTRUCT* di, BtnInfo* bi) {
     HDC hdc = di->hDC;
@@ -511,6 +515,8 @@ static void RefreshLicUi() {
             L"License: FREE — chat is free; summary and custom models in Pro."));
 }
 
+static void UpdateTokLabel();   // fwd
+
 // Перерисовка всех текстов при смене языка.
 static void RefreshAllTexts() {
     const wchar_t* proTag = L"";
@@ -574,6 +580,7 @@ static void RefreshAllTexts() {
     SetWindowTextW(gHAbout, about.c_str());
 
     SetStatusText(gLastStatus.empty() ? T(L"Готово.", L"Ready.") : gLastStatus);
+    UpdateTokLabel();
 }
 
 // ------------------------------------------------------------------ modal text input (key activation)
@@ -784,6 +791,25 @@ static bool JsonFindError(const std::string& s, std::wstring& out) {
     if (m == std::string::npos) return false;
     return JsonGetString(s, m + 10, out);
 }
+// Извлечь usage из финального чанка (stream_options include_usage): вход/выход/всего токенов.
+static bool JsonFindUsage(const std::string& s, int& promptTok, int& completionTok, int& totalTok) {
+    size_t u = s.find("\"usage\"");
+    if (u == std::string::npos) return false;
+    auto findNum = [&](const char* key) -> int {
+        std::string k = std::string("\"") + key + "\":";
+        size_t p = s.find(k, u);
+        if (p == std::string::npos) return -1;
+        p += k.size();
+        while (p < s.size() && (s[p] == ' ' || s[p] == '"')) p++;
+        int v = 0;
+        while (p < s.size() && s[p] >= '0' && s[p] <= '9') { v = v * 10 + (s[p] - '0'); p++; }
+        return v;
+    };
+    promptTok = findNum("prompt_tokens");
+    completionTok = findNum("completion_tokens");
+    totalTok = findNum("total_tokens");
+    return (promptTok >= 0 || completionTok >= 0 || totalTok >= 0);
+}
 
 // ------------------------------------------------------------------ completion jobs (chat/summary)
 
@@ -814,7 +840,8 @@ static std::string MakeRequest(const std::vector<std::pair<std::wstring, std::ws
     }
     char tb[32]; snprintf(tb, sizeof(tb), "%.2f", gTemp);
     r += "],\"stream\":true,\"temperature\":" + std::string(tb) +
-         ",\"max_tokens\":" + std::to_string(gMaxTok) + "}";
+         ",\"max_tokens\":" + std::to_string(gMaxTok) +
+         ",\"stream_options\":{\"include_usage\":true}}";
     return r;
 }
 
@@ -919,6 +946,13 @@ static void RunCurlStream(Job* j) {
                 } else if (!errored && payload.find("\"error\"") != std::string::npos) {
                     std::wstring emsg;
                     if (JsonFindError(payload, emsg)) { std::lock_guard<std::mutex> lk(j->m); j->err = emsg; errored = true; }
+                }
+                // финальный чанк содержит usage — извлечь точное число токенов
+                int pt = -1, ct = -1, tt = -1;
+                if (JsonFindUsage(payload, pt, ct, tt)) {
+                    if (pt >= 0) gTokIn = pt;
+                    if (ct >= 0) gTokOut = ct;
+                    PostMessageW(gHMain, WM_APP_TOK, 0, 0);
                 }
             }
         };
@@ -1246,8 +1280,9 @@ static void LayoutTab() {
     }
     // чат
     Place(gHChatLog,   16, 100, 932, 520, chat);
-    Place(gHChatInput, 16, 632, 744, 80, chat);
-    Place(gHChatSend,  772, 632, 176, 80, chat);
+    Place(gHChatInput, 16, 632, 744, 76, chat);
+    Place(gHChatSend,  772, 632, 176, 76, chat);
+    Place(gHTokLabel,  16, 712, 932, 16, chat);
     // саммари
     Place(gHSumIn,     16, 100, 932, 300, sum);
     Place(gHSumBtn,    16, 412, 260, 36, sum);
@@ -1273,6 +1308,20 @@ static void LayoutTab() {
     Place(gHBtnActivate,  24, 474, 420, 34, false);
     Place(gHBtnRemoveKey, 24, 512, 420, 34, false);
     Place(gHAbout,       24, 480, 900, 156, set);
+}
+
+// Разместить весь интерфейс под текущий размер окна: заголовок, язык, вкладки,
+// статус-бар и элементы активной вкладки. Вызывается при создании и при WM_SIZE.
+static void LayoutAll() {
+    if (gHTitle) SetWindowPos(gHTitle, NULL, S(16), S(12), S(500), S(30), SWP_NOZORDER);
+    HWND hLang = GetDlgItem(gHMain, IDC_LANG);
+    if (hLang) SetWindowPos(hLang, NULL, S(884), S(12), S(76), S(30), SWP_NOZORDER);
+    for (int i = 0; i < 3; i++) {
+        HWND hb = GetDlgItem(gHMain, 200 + i);
+        if (hb) SetWindowPos(hb, NULL, S(16 + i * 158), S(56), S(150), S(34), SWP_NOZORDER);
+    }
+    if (gHStatus) SetWindowPos(gHStatus, NULL, S(8), S(728), S(948), S(26), SWP_NOZORDER);
+    LayoutTab();
 }
 
 // ------------------------------------------------------------------ chat input subclass (Enter = отправить)
@@ -1308,6 +1357,28 @@ static void DrawEditBorder(HDC hdc, HWND hEdit) {
 }
 
 // ------------------------------------------------------------------ main window
+
+// Обновить метку счётчика токенов и контекста (занято/свободно).
+static void UpdateTokLabel() {
+    if (!gHTokLabel) return;
+    int total = gTokIn + gTokOut;
+    int used = gTokIn + gTokOut;          // токены в контексте (вход + выход)
+    int freeCtx = gCtx - used;
+    if (freeCtx < 0) freeCtx = 0;
+    std::wstring s;
+    if (gLang == 0) {
+        s = L"Токены: " + std::to_wstring(total) +
+            L"  (вход " + std::to_wstring(gTokIn) + L" / выход " + std::to_wstring(gTokOut) + L")"
+            L"    Контекст: занято " + std::to_wstring(used) +
+            L" / свободно " + std::to_wstring(freeCtx) + L" из " + std::to_wstring(gCtx);
+    } else {
+        s = L"Tokens: " + std::to_wstring(total) +
+            L"  (in " + std::to_wstring(gTokIn) + L" / out " + std::to_wstring(gTokOut) + L")"
+            L"    Context: used " + std::to_wstring(used) +
+            L" / free " + std::to_wstring(freeCtx) + L" of " + std::to_wstring(gCtx);
+    }
+    SetWindowTextW(gHTokLabel, s.c_str());
+}
 
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
@@ -1376,6 +1447,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         gOrigChatInput = (WNDPROC)SetWindowLongPtrW(gHChatInput, GWLP_WNDPROC, (LONG_PTR)ChatInputProc);
         int biSend = AddBtn(BK_PRIMARY, L"Отправить\n(Enter)");
         gHChatSend = MakeBtn(hi, 772, 632, 176, 80, IDC_CHAT_SEND, biSend, BK_PRIMARY);
+        // счётчик токенов и контекста (внизу вкладки «Чат»)
+        gHTokLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_CENTERIMAGE,
+                                     16, 716, 932, 16, h, NULL, hi, NULL);
+        SendMessageW(gHTokLabel, WM_SETFONT, (WPARAM)gFont, TRUE);
 
         // --- вкладка «Саммари»
         gHSumIn = CreateWindowExW(0, L"EDIT", L"",
@@ -1442,7 +1517,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetWindowTextW(gHMaxTokEdit, std::to_wstring(gMaxTok).c_str());
         LoadLicense();
         RefreshAllTexts();
-        LayoutTab();
+        LayoutAll();
+        { RECT rc; GetClientRect(h, &rc); gBaseClientW = rc.right; gBaseClientH = rc.bottom; }
 
         // приветствие в чат
         RichAppend(gHChatLog,
@@ -1470,6 +1546,21 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetTextColor(dc, C_TEXT);
         SetBkColor(dc, C_EDIT);
         return (LRESULT)gBrushEdit;
+    }
+
+    case WM_SIZE: {
+        // при изменении размера окна — перестроить содержимое под новый размер
+        if (gBaseClientW > 0 && gBaseClientH > 0) {
+            int cw = LOWORD(l), ch = HIWORD(l);
+            if (cw > 200 && ch > 200) {
+                double sx = (double)cw / gBaseClientW;
+                gWinScale = sx;
+                if (gWinScale < 0.6) gWinScale = 0.6;
+                if (gWinScale > 2.5) gWinScale = 2.5;
+                LayoutAll();
+            }
+        }
+        return 0;
     }
 
     case WM_CTLCOLORSTATIC: {
@@ -1578,6 +1669,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         DLog(L"statusRecv");
         std::wstring* s = (std::wstring*)l;
         if (s) { SetStatusText(*s); delete s; }
+        return 0;
+    }
+
+    case WM_APP_TOK: {
+        UpdateTokLabel();
         return 0;
     }
 

@@ -1,12 +1,12 @@
 ; Скрипт установщика «Свой ИИ» для Inno Setup 6
 ; Free:  & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" setup.iss
-;        -> setup\output\svoyai-setup-1.2.exe
+;        -> setup\output\svoyai-setup-1.3.exe
 ; Pro:   & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DPro=1 setup.iss
-;        -> setup\output\svoyai-pro-setup-1.2.exe
+;        -> setup\output\svoyai-pro-setup-1.3.exe
 ; Модели (Qwen2.5-7B ~4.4 ГБ) в установщик НЕ входят — скачиваются из
 ; программы при первом запуске.
 
-#define MyAppVer    "1.2"
+#define MyAppVer    "1.3"
 #ifdef Pro
   #define MyAppName "Свой ИИ Pro"
   #define MyAppFull "Свой ИИ Pro — приватный ИИ-ассистент на вашем ПК"
@@ -25,8 +25,8 @@ AppName={#MyAppName}
 AppVersion={#MyAppVer}
 AppVerName={#MyAppFull} {#MyAppVer}
 AppPublisher=SvoyAI
-VersionInfoVersion=1.2.0.0
-VersionInfoProductVersion=1.2.0.0
+VersionInfoVersion=1.3.0.0
+VersionInfoProductVersion=1.3.0.0
 VersionInfoDescription={#MyAppFull} — установщик
 SetupIconFile=..\res\app.ico
 DefaultDirName={autopf}\SvoyAI
