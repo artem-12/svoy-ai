@@ -1073,7 +1073,9 @@ static bool StartLlamaServer(int ngl) {
 
     STARTUPINFOW si = { sizeof(si) };
     si.hStdInput  = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-    si.hStdOutput = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    // писать вывод сервера в лог (видно ошибки запуска)
+    std::wstring logPath = AppDataDir() + L"\\llama-server.log";
+    si.hStdOutput = CreateFileW(logPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
     si.hStdError  = si.hStdOutput;
     si.dwFlags |= STARTF_USESTDHANDLES;
 
@@ -1085,7 +1087,7 @@ static bool StartLlamaServer(int ngl) {
     CloseHandle(pi.hThread);
     CloseHandle(si.hStdInput); CloseHandle(si.hStdOutput);
 
-    for (int t = 0; t < 150; t++) {
+    for (int t = 0; t < 220; t++) {
         Sleep(1000);
         if (ServerHealthy()) return true;
         if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) return false;
@@ -1112,6 +1114,30 @@ static void KillLlamaServers() {
     if (killed) { DLog(L"server: killed " + std::to_wstring(killed) + L" zombie llama-server"); Sleep(600); }
 }
 
+// Свободная видеопамять GPU в МБ через nvidia-smi. Возвращает -1, если не определить.
+static int GetFreeGpuMemoryMB() {
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    HANDLE rd = NULL, wr = NULL;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return -1;
+    STARTUPINFOW si = { sizeof(si) };
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.hStdOutput = wr; si.hStdError = wr;
+    PROCESS_INFORMATION pi = {};
+    std::wstring cmd = L"nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits";
+    std::vector<wchar_t> c(cmd.begin(), cmd.end() + 1);
+    if (!CreateProcessW(NULL, &c[0], NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        CloseHandle(rd); CloseHandle(wr); return -1;
+    }
+    CloseHandle(wr);
+    char buf[64] = { 0 };
+    DWORD got = 0;
+    ReadFile(rd, buf, sizeof(buf) - 1, &got, NULL);
+    WaitForSingleObject(pi.hProcess, 3000);
+    CloseHandle(pi.hProcess); CloseHandle(rd);
+    if (got == 0) return -1;
+    return atoi(buf);
+}
+
 static void ServerThread() {
     DLog(L"server: thread start");
     if (ServerHealthy()) {
@@ -1135,11 +1161,12 @@ static void ServerThread() {
         return;
     }
     KillLlamaServers();   // освободить порт и GPU-память от зомби
-    for (int round = 1; round <= 2; round++) {
-        DLog(L"server: round " + std::to_wstring(round) + L" ngl=99");
-        PostStatus(round == 1
-            ? T(L"Запускаю сервер (GPU-режим)…", L"Starting server (GPU mode)…")
-            : T(L"Повторный запуск сервера (GPU-режим)…", L"Retrying server (GPU mode)…"));
+    int freeGpu = GetFreeGpuMemoryMB();
+    DLog(L"server: free GPU mem " + std::to_wstring(freeGpu) + L" MB");
+    bool lowGpu = (freeGpu >= 0 && freeGpu < 5000);   // видеопамяти мало — сразу CPU
+
+    if (!lowGpu) {
+        PostStatus(T(L"Запускаю сервер (GPU-режим)…", L"Starting server (GPU mode)…"));
         if (StartLlamaServer(99)) {
             DLog(L"server: ready ngl=99");
             gServerReady = true;
@@ -1149,6 +1176,14 @@ static void ServerThread() {
         }
         PostStatus(T(L"GPU-режим не завёлся — пробую CPU-режим (может быть медленнее)…",
                       L"GPU mode failed — trying CPU mode (may be slower)…"));
+    } else {
+        PostStatus(T(L"Видеопамять занята другими программами — запускаю сервер (CPU-режим)…",
+                      L"GPU memory busy — starting server (CPU mode)…"));
+    }
+
+    // CPU-режим с повторной попыткой
+    for (int round = 1; round <= 2; round++) {
+        DLog(L"server: CPU round " + std::to_wstring(round));
         if (StartLlamaServer(0)) {
             DLog(L"server: ready ngl=0");
             gServerReady = true;
