@@ -106,12 +106,17 @@ static HWND gHChatLog, gHChatInput, gHChatSend;
 static HWND gHSumIn, gHSumBtn, gHSumOut;
 static HWND gHSrvStatus, gHModelState, gHLicStatus, gHAbout;
 static HWND gHBtnDownload, gHBtnRestart, gHBtnBuy, gHBtnActivate, gHBtnRemoveKey;
+static HWND gHModelHeading, gHTempLabel, gHCtxLabel, gHMaxTokLabel;
+static HWND gHTempEdit, gHCtxEdit, gHMaxTokEdit, gHBtnApplyModel;
 static HFONT gFont = NULL, gFontTitle = NULL;
 static WNDPROC gOrigChatInput = NULL, gOrigBtnProc = NULL;
 static ULONG_PTR gdiToken = 0;
 
 static int  gTab = 0;              // 0 chat, 1 summary, 2 settings
 static bool gPro = false;
+static double gTemp = 0.7;         // температура сэмплирования (0..2)
+static int    gCtx = 4096;         // размер контекста модели (токенов)
+static int    gMaxTok = 1200;      // максимум токенов в ответе
 static bool gServerReady = false;
 static bool gBusy = false;
 static bool gDownloading = false;      // LLM model
@@ -129,7 +134,7 @@ static std::vector<std::pair<std::wstring, std::wstring>> gHistory;
 
 enum { IDC_CHAT_SEND = 101, IDC_SUM_MAKE = 102,
        IDC_DOWNLOAD = 110, IDC_RESTART = 111, IDC_BUY = 112,
-       IDC_ACTIVATE = 113, IDC_REMOVE_KEY = 114,
+       IDC_ACTIVATE = 113, IDC_REMOVE_KEY = 114, IDC_APPLY_MODEL = 115,
        IDC_LANG = 130 };
 
 // ------------------------------------------------------------------ owner-draw buttons
@@ -346,20 +351,44 @@ static void DLog(const std::wstring& s) {
 
 // ------------------------------------------------------------------ language persistence
 
-static void SaveLang() {
-    EnsureDir(AppDataDir());
-    WriteFileBytes(AppDataDir() + L"\\config.txt", W2A(L"lang=" + std::to_wstring(gLang) + L"\n"));
+static double ParseNum(const std::wstring& s, const wchar_t* key, double def) {
+    std::wstring k = key; size_t p = s.find(k + L"=");
+    if (p == std::wstring::npos) return def;
+    p += k.size() + 1;
+    size_t e = s.find(L'\n', p); if (e == std::wstring::npos) e = s.size();
+    return _wtof(s.substr(p, e - p).c_str());
 }
-static void LoadLang() {
+static void SaveConfig() {
+    EnsureDir(AppDataDir());
+    std::wstring s = L"lang=" + std::to_wstring(gLang) + L"\n"
+                   + L"temp=" + std::to_wstring(gTemp) + L"\n"
+                   + L"ctx=" + std::to_wstring(gCtx) + L"\n"
+                   + L"maxtok=" + std::to_wstring(gMaxTok) + L"\n";
+    WriteFileBytes(AppDataDir() + L"\\config.txt", W2A(s));
+}
+static void ClampModelParams() {
+    if (gTemp < 0.0) gTemp = 0.0;
+    if (gTemp > 2.0) gTemp = 2.0;
+    if (gCtx < 512) gCtx = 512;
+    if (gCtx > 65536) gCtx = 65536;
+    if (gMaxTok < 1) gMaxTok = 1;
+    if (gMaxTok > 8192) gMaxTok = 8192;
+}
+static void LoadConfig() {
     wchar_t loc[16] = L"ru-RU";
     GetUserDefaultLocaleName(loc, 16);
     gLang = (wcsncmp(loc, L"ru", 2) == 0) ? 0 : 1;
+    gTemp = 0.7; gCtx = 4096; gMaxTok = 1200;
     std::wstring s;
     if (ReadFileText(AppDataDir() + L"\\config.txt", s)) {
         size_t p = s.find(L"lang=");
         if (p != std::wstring::npos && s.size() > p + 5 && (s[p + 5] == L'0' || s[p + 5] == L'1'))
             gLang = s[p + 5] - L'0';
+        gTemp = ParseNum(s, L"temp", 0.7);
+        gCtx = (int)ParseNum(s, L"ctx", 4096);
+        gMaxTok = (int)ParseNum(s, L"maxtok", 1200);
     }
+    ClampModelParams();
 }
 
 // ------------------------------------------------------------------ license
@@ -491,7 +520,8 @@ static void RefreshAllTexts() {
     gBtns[8].text  = gLang == 0 ? std::wstring(L"Купить Pro — ") + PRO_PRICE : std::wstring(L"Buy Pro — ") + PRO_PRICE;
     gBtns[9].text  = gLang == 0 ? L"Активировать ключ" : L"Activate key";
     gBtns[10].text = gLang == 0 ? L"Удалить ключ" : L"Remove key";
-    for (int i = 4; i <= 10; i++) InvalidateRect(gBtns[i].hwnd, NULL, FALSE);
+    gBtns[11].text = gLang == 0 ? L"Сохранить настройки ИИ" : L"Save AI settings";
+    for (int i = 4; i <= 11; i++) InvalidateRect(gBtns[i].hwnd, NULL, FALSE);
 
     SetWindowTextW(gHChatSend, gBtns[4].text.c_str());
     SetWindowTextW(gHSumBtn, gBtns[5].text.c_str());
@@ -500,6 +530,13 @@ static void RefreshAllTexts() {
     SetWindowTextW(gHBtnBuy, gBtns[8].text.c_str());
     SetWindowTextW(gHBtnActivate, gBtns[9].text.c_str());
     SetWindowTextW(gHBtnRemoveKey, gBtns[10].text.c_str());
+    SetWindowTextW(gHBtnApplyModel, gBtns[11].text.c_str());
+
+    // заголовок раздела + подписи полей параметров модели
+    SetWindowTextW(gHModelHeading, gLang == 0 ? L"Настройки ИИ-модели" : L"AI model settings");
+    SetWindowTextW(gHTempLabel,    gLang == 0 ? L"Температура:" : L"Temperature:");
+    SetWindowTextW(gHCtxLabel,     gLang == 0 ? L"Контекст (токенов):" : L"Context (tokens):");
+    SetWindowTextW(gHMaxTokLabel,  gLang == 0 ? L"Макс. токенов:" : L"Max tokens:");
 
     RefreshLicUi();
     RefreshModelState();
@@ -770,7 +807,9 @@ static std::string MakeRequest(const std::vector<std::pair<std::wstring, std::ws
         if (i) r += ",";
         r += "{\"role\":\"" + JsonEscapeW(msgs[i].first) + "\",\"content\":\"" + JsonEscapeW(msgs[i].second) + "\"}";
     }
-    r += "],\"stream\":true,\"temperature\":0.7,\"max_tokens\":1200}";
+    char tb[32]; snprintf(tb, sizeof(tb), "%.2f", gTemp);
+    r += "],\"stream\":true,\"temperature\":" + std::string(tb) +
+         ",\"max_tokens\":" + std::to_string(gMaxTok) + "}";
     return r;
 }
 
@@ -1025,7 +1064,7 @@ static bool StartLlamaServer(int ngl) {
     if (!FileExists(srv) || model.empty()) return false;
 
     std::wstring cmdline = L"\"" + srv + L"\" -m \"" + model + L"\" --host 127.0.0.1 --port " +
-        std::to_wstring(SERVER_PORT) + L" -c 4096 -ngl " + std::to_wstring(ngl) + L" --jinja";
+        std::to_wstring(SERVER_PORT) + L" -c " + std::to_wstring(gCtx) + L" -ngl " + std::to_wstring(ngl) + L" --jinja";
 
     STARTUPINFOW si = { sizeof(si) };
     si.hStdInput  = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
@@ -1142,30 +1181,39 @@ static void LayoutTab() {
         if (hb) InvalidateRect(hb, NULL, FALSE);
     }
     // чат
-    Place(gHChatLog,   16, 100, 932, 440, chat);
-    Place(gHChatInput, 16, 552, 744, 80, chat);
-    Place(gHChatSend,  772, 552, 176, 80, chat);
+    Place(gHChatLog,   16, 100, 932, 520, chat);
+    Place(gHChatInput, 16, 632, 744, 80, chat);
+    Place(gHChatSend,  772, 632, 176, 80, chat);
     // саммари
-    Place(gHSumIn,     16, 100, 932, 236, sum);
-    Place(gHSumBtn,    16, 348, 260, 36, sum);
-    Place(gHSumOut,    16, 396, 932, 236, sum);
+    Place(gHSumIn,     16, 100, 932, 300, sum);
+    Place(gHSumBtn,    16, 412, 260, 36, sum);
+    Place(gHSumOut,    16, 460, 932, 260, sum);
     // настройки
     Place(gHSrvStatus,   24, 104, 900, 22, set);
     Place(gHModelState,  24, 130, 900, 22, set);
     Place(gHLicStatus,   24, 156, 900, 22, set);
-    Place(gHBtnDownload, 24, 196, 420, 34, set);
-    Place(gHBtnRestart,  24, 234, 420, 34, set);
+    // параметры ИИ-модели
+    Place(gHModelHeading, 24, 186, 600, 20, set);
+    Place(gHTempLabel,    24, 216, 180, 22, set);
+    Place(gHTempEdit,    210, 214, 90, 24, set);
+    Place(gHCtxLabel,     24, 248, 180, 22, set);
+    Place(gHCtxEdit,     210, 246, 90, 24, set);
+    Place(gHMaxTokLabel,  24, 280, 180, 22, set);
+    Place(gHMaxTokEdit,   210, 278, 90, 24, set);
+    Place(gHBtnApplyModel, 24, 314, 320, 34, set);
+    Place(gHBtnDownload, 24, 360, 420, 34, set);
+    Place(gHBtnRestart,  24, 398, 420, 34, set);
 #ifdef SVoyAI_PRO
     // Pro-сборка: ключ не нужен — кнопки покупки/активации скрыты
-    Place(gHBtnBuy,       24, 272, 420, 34, false);
-    Place(gHBtnActivate,  24, 310, 420, 34, false);
-    Place(gHBtnRemoveKey, 24, 348, 420, 34, false);
+    Place(gHBtnBuy,       24, 436, 420, 34, false);
+    Place(gHBtnActivate,  24, 474, 420, 34, false);
+    Place(gHBtnRemoveKey, 24, 512, 420, 34, false);
 #else
-    Place(gHBtnBuy,       24, 272, 420, 34, set);
-    Place(gHBtnActivate,  24, 310, 420, 34, set);
-    Place(gHBtnRemoveKey, 24, 348, 420, 34, set);
+    Place(gHBtnBuy,       24, 436, 420, 34, set);
+    Place(gHBtnActivate,  24, 474, 420, 34, set);
+    Place(gHBtnRemoveKey, 24, 512, 420, 34, set);
 #endif
-    Place(gHAbout,       24, 404, 900, 150, set);
+    Place(gHAbout,       24, 556, 900, 156, set);
 }
 
 // ------------------------------------------------------------------ chat input subclass (Enter = отправить)
@@ -1250,7 +1298,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
         // статус-бар
         gHStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
-                                   8, 648, 948, 26, h, NULL, hi, NULL);
+                                   8, 728, 948, 26, h, NULL, hi, NULL);
         SendMessageW(gHStatus, WM_SETFONT, (WPARAM)gFont, TRUE);
 
         // --- вкладка «Чат»
@@ -1258,27 +1306,27 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         gHChatLog = CreateWindowExW(0, MSFTEDIT_CLASS, L"",
             WS_CHILD | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL |
             WS_VSCROLL | WS_HSCROLL | ES_DISABLENOSCROLL,
-            16, 100, 932, 440, h, NULL, hi, NULL);
+            16, 100, 932, 520, h, NULL, hi, NULL);
         SendMessageW(gHChatLog, EM_SETBKGNDCOLOR, 0, (LPARAM)C_EDIT);
         gHChatInput = CreateWindowExW(0, L"EDIT", L"",
             WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP,
-            16, 552, 744, 80, h, NULL, hi, NULL);
+            16, 632, 744, 80, h, NULL, hi, NULL);
         SendMessageW(gHChatInput, WM_SETFONT, (WPARAM)gFont, TRUE);
         gOrigChatInput = (WNDPROC)SetWindowLongPtrW(gHChatInput, GWLP_WNDPROC, (LONG_PTR)ChatInputProc);
         int biSend = AddBtn(BK_PRIMARY, L"Отправить\n(Enter)");
-        gHChatSend = MakeBtn(hi, 772, 552, 176, 80, IDC_CHAT_SEND, biSend, BK_PRIMARY);
+        gHChatSend = MakeBtn(hi, 772, 632, 176, 80, IDC_CHAT_SEND, biSend, BK_PRIMARY);
 
         // --- вкладка «Саммари»
         gHSumIn = CreateWindowExW(0, L"EDIT", L"",
             WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP,
-            16, 100, 932, 236, h, NULL, hi, NULL);
+            16, 100, 932, 300, h, NULL, hi, NULL);
         SendMessageW(gHSumIn, WM_SETFONT, (WPARAM)gFont, TRUE);
         int biSum = AddBtn(BK_PRIMARY, L"Сделать саммари (Pro)");
-        gHSumBtn = MakeBtn(hi, 16, 348, 260, 36, IDC_SUM_MAKE, biSum, BK_PRIMARY);
+        gHSumBtn = MakeBtn(hi, 16, 412, 260, 36, IDC_SUM_MAKE, biSum, BK_PRIMARY);
         gHSumOut = CreateWindowExW(0, L"EDIT", L"",
             WS_CHILD | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL |
             WS_VSCROLL | WS_TABSTOP,
-            16, 396, 932, 236, h, NULL, hi, NULL);
+            16, 460, 932, 260, h, NULL, hi, NULL);
         SendMessageW(gHSumOut, WM_SETFONT, (WPARAM)gFont, TRUE);
 
         // --- вкладка «Настройки»
@@ -1288,21 +1336,44 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SendMessageW(gHSrvStatus, WM_SETFONT, (WPARAM)gFont, TRUE);
         SendMessageW(gHModelState, WM_SETFONT, (WPARAM)gFont, TRUE);
         SendMessageW(gHLicStatus, WM_SETFONT, (WPARAM)gFont, TRUE);
+
+        // настройки ИИ-модели: температура, контекст, максимум токенов
+        gHModelHeading = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 186, 600, 20, h, NULL, hi, NULL);
+        SendMessageW(gHModelHeading, WM_SETFONT, (WPARAM)gFont, TRUE);
+        gHTempLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 216, 180, 22, h, NULL, hi, NULL);
+        gHCtxLabel  = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 248, 180, 22, h, NULL, hi, NULL);
+        gHMaxTokLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 280, 180, 22, h, NULL, hi, NULL);
+        SendMessageW(gHTempLabel, WM_SETFONT, (WPARAM)gFont, TRUE);
+        SendMessageW(gHCtxLabel, WM_SETFONT, (WPARAM)gFont, TRUE);
+        SendMessageW(gHMaxTokLabel, WM_SETFONT, (WPARAM)gFont, TRUE);
+        gHTempEdit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | WS_TABSTOP, 210, 214, 90, 24, h, NULL, hi, NULL);
+        gHCtxEdit  = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | WS_TABSTOP, 210, 246, 90, 24, h, NULL, hi, NULL);
+        gHMaxTokEdit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | WS_TABSTOP, 210, 278, 90, 24, h, NULL, hi, NULL);
+        SendMessageW(gHTempEdit, WM_SETFONT, (WPARAM)gFont, TRUE);
+        SendMessageW(gHCtxEdit, WM_SETFONT, (WPARAM)gFont, TRUE);
+        SendMessageW(gHMaxTokEdit, WM_SETFONT, (WPARAM)gFont, TRUE);
+
         int biDl = AddBtn(BK_SECONDARY, L"Скачать модель (Qwen2.5-7B, ~4.4 ГБ)");
-        gHBtnDownload = MakeBtn(hi, 24, 196, 420, 34, IDC_DOWNLOAD, biDl, BK_SECONDARY);
+        gHBtnDownload = MakeBtn(hi, 24, 360, 420, 34, IDC_DOWNLOAD, biDl, BK_SECONDARY);
         int biRestart = AddBtn(BK_SECONDARY, L"Перезапустить сервер");
-        gHBtnRestart = MakeBtn(hi, 24, 234, 420, 34, IDC_RESTART, biRestart, BK_SECONDARY);
+        gHBtnRestart = MakeBtn(hi, 24, 398, 420, 34, IDC_RESTART, biRestart, BK_SECONDARY);
         int biBuy = AddBtn(BK_PRIMARY, L"Купить Pro — " + std::wstring(PRO_PRICE));
-        gHBtnBuy = MakeBtn(hi, 24, 272, 420, 34, IDC_BUY, biBuy, BK_PRIMARY);
+        gHBtnBuy = MakeBtn(hi, 24, 436, 420, 34, IDC_BUY, biBuy, BK_PRIMARY);
         int biActivate = AddBtn(BK_SECONDARY, L"Активировать ключ");
-        gHBtnActivate = MakeBtn(hi, 24, 310, 420, 34, IDC_ACTIVATE, biActivate, BK_SECONDARY);
+        gHBtnActivate = MakeBtn(hi, 24, 474, 420, 34, IDC_ACTIVATE, biActivate, BK_SECONDARY);
         int biRemove = AddBtn(BK_SECONDARY, L"Удалить ключ");
-        gHBtnRemoveKey = MakeBtn(hi, 24, 348, 420, 34, IDC_REMOVE_KEY, biRemove, BK_SECONDARY);
-        gHAbout = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 404, 900, 150, h, NULL, hi, NULL);
+        gHBtnRemoveKey = MakeBtn(hi, 24, 512, 420, 34, IDC_REMOVE_KEY, biRemove, BK_SECONDARY);
+        int biApply = AddBtn(BK_PRIMARY, L"Сохранить настройки ИИ");
+        gHBtnApplyModel = MakeBtn(hi, 24, 314, 320, 34, IDC_APPLY_MODEL, biApply, BK_PRIMARY);
+        gHAbout = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 556, 900, 156, h, NULL, hi, NULL);
         SendMessageW(gHAbout, WM_SETFONT, (WPARAM)gFont, TRUE);
 
         EnsureDir(AppDataDir());
-        LoadLang();
+        LoadConfig();
+        // показать сохранённые параметры модели в полях
+        { char b[32]; snprintf(b, sizeof(b), "%.2f", gTemp); SetWindowTextW(gHTempEdit, A2W(b).c_str()); }
+        SetWindowTextW(gHCtxEdit, std::to_wstring(gCtx).c_str());
+        SetWindowTextW(gHMaxTokEdit, std::to_wstring(gMaxTok).c_str());
         LoadLicense();
         RefreshAllTexts();
         LayoutTab();
@@ -1356,6 +1427,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         DrawEditBorder(hdc, gHChatInput);
         DrawEditBorder(hdc, gHSumIn);
         DrawEditBorder(hdc, gHSumOut);
+        DrawEditBorder(hdc, gHTempEdit);
+        DrawEditBorder(hdc, gHCtxEdit);
+        DrawEditBorder(hdc, gHMaxTokEdit);
         EndPaint(h, &ps);
         return 0;
     }
@@ -1366,7 +1440,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case IDC_SUM_MAKE:  OnSummaryMake(); return 0;
         case IDC_LANG:
             gLang = 1 - gLang;
-            SaveLang();
+            SaveConfig();
             if (!gHistory.empty()) gHistory[0].second = SYS_PROMPT();
             RefreshAllTexts();
             return 0;
@@ -1392,6 +1466,29 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             gPro = false; RefreshLicUi();
             SetStatusText(T(L"Ключ удалён — снова FREE.", L"Key removed — back to FREE."));
             return 0;
+        case IDC_APPLY_MODEL: {
+            wchar_t buf[64];
+            GetWindowTextW(gHTempEdit, buf, 64);   double t  = _wtof(buf);
+            GetWindowTextW(gHCtxEdit,  buf, 64);   int  c  = _wtoi(buf);
+            GetWindowTextW(gHMaxTokEdit, buf, 64); int  mt = _wtoi(buf);
+            int oldCtx = gCtx;
+            gTemp = t; gCtx = c; gMaxTok = mt;
+            ClampModelParams();
+            { char b[32]; snprintf(b, sizeof(b), "%.2f", gTemp); SetWindowTextW(gHTempEdit, A2W(b).c_str()); }
+            SetWindowTextW(gHCtxEdit, std::to_wstring(gCtx).c_str());
+            SetWindowTextW(gHMaxTokEdit, std::to_wstring(gMaxTok).c_str());
+            SaveConfig();
+            if (gCtx != oldCtx) {
+                if (gSrvProc) { TerminateProcess(gSrvProc, 0); CloseHandle(gSrvProc); gSrvProc = NULL; }
+                gServerReady = false;
+                SetStatusText(T(L"Настройки сохранены. Контекст изменился — перезапускаю сервер…",
+                                L"Settings saved. Context changed — restarting server…"));
+                std::thread(ServerThread).detach();
+            } else {
+                SetStatusText(T(L"Настройки ИИ-модели сохранены.", L"AI model settings saved."));
+            }
+            return 0;
+        }
         default:
             if (LOWORD(w) >= 200 && LOWORD(w) < 203) {
                 gTab = LOWORD(w) - 200;
@@ -1511,13 +1608,13 @@ int wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     wc.hIconSm = wc.hIcon;
     RegisterClassExW(&wc);
 
-    LoadLang(); // до создания окна (для заголовка)
+    LoadConfig(); // до создания окна (для заголовка)
     std::wstring title = std::wstring(APP_NAME) + L" v" + APP_VERSION +
                          (gLang == 0 ? L" — приватный ИИ-ассистент на вашем ПК"
                                      : L" — private AI assistant on your PC");
     HWND h = CreateWindowExW(0, L"SvoyAIWnd", title.c_str(),
                              WS_OVERLAPPEDWINDOW,
-                             CW_USEDEFAULT, CW_USEDEFAULT, 980, 720,
+                             CW_USEDEFAULT, CW_USEDEFAULT, 980, 800,
                              NULL, NULL, hInst, NULL);
     ShowWindow(h, SW_SHOW);
     UpdateWindow(h);
