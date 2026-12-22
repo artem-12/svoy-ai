@@ -28,7 +28,8 @@ Write-Host 'resources (windres) ...'
 & windres.exe -i res\app.rc -o build\app_res.o --include-dir=res -O coff
 if ($LASTEXITCODE -ne 0) { Write-Host "windres exit $LASTEXITCODE"; exit $LASTEXITCODE }
 
-$srcs = @('src\gui.cpp','build\app_res.o')
+$mainSrc = if ($Pro) { 'src\gui-pro.cpp' } else { 'src\gui.cpp' }   # Pro собирается из gui-pro.cpp (локальный исходник)
+$srcs = @($mainSrc, 'build\app_res.o')
 $outExe = if ($Pro) { 'build\svoyai-pro.exe' } else { 'build\svoyai.exe' }
 $flags = @('-O2','-std=gnu++17','-static','-mwindows','-municode','-DUNICODE','-D_UNICODE',
            '-DWINVER=0x0A00','-D_WIN32_WINNT=0x0A00','-Wall','-Wno-unused-variable','-Wno-sign-compare',

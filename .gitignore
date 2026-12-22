@@ -13,3 +13,5 @@ llm/models/
 *.o
 *.bak
 *.log
+# Pro-исходник (только локально, для сборки Pro)
+src/gui-pro.cpp

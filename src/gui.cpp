@@ -11,6 +11,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <tlhelp32.h>
 #include <winnls.h>
 #include <commdlg.h>
 #include <commctrl.h>
@@ -52,7 +53,7 @@ static void NoTheme(HWND h) {
 // ------------------------------------------------------------------ constants
 
 static const wchar_t* APP_NAME     = L"Свой ИИ";
-static const wchar_t* APP_VERSION  = L"1.1";   // ← синхронно: app.rc / app.manifest / setup.iss
+static const wchar_t* APP_VERSION  = L"1.2";   // ← синхронно: app.rc / app.manifest / setup.iss
 static const int       SERVER_PORT = 8765;
 
 // TODO: заменить на страницу вашего магазина (Gumroad / Payhip / свой сайт).
@@ -129,8 +130,7 @@ static bool gPro = false;
 static double gTemp = 0.7;         // температура сэмплирования (0..2)
 static int    gCtx = 4096;         // размер контекста модели (токенов)
 static int    gMaxTok = 1200;      // максимум токенов в ответе
-static std::wstring gModelSel;     // выбранная модель (Pro); пусто = авто-поиск
-static HWND gHModelCombo = NULL, gHModelLabel = NULL;
+static std::wstring gModelSel;     // выбранная модель; пусто = авто-поиск
 static bool gServerReady = false;
 static bool gBusy = false;
 static bool gDownloading = false;      // LLM model
@@ -444,10 +444,6 @@ static bool KeyValid(const std::wstring& k) {
     return KeyCheck(body.substr(0, 14)) == body[14];
 }
 static void LoadLicense() {
-#ifdef SVoyAI_PRO
-    gPro = true;   // Pro-сборка: открыта сразу, ключ не нужен
-    return;
-#endif
     std::wstring s;
     gPro = false;
     if (ReadFileText(AppDataDir() + L"\\license.txt", s)) {
@@ -472,22 +468,6 @@ static void PostStatus(const std::wstring& s) {
     PostMessageW(gHMain, WM_APP_STATUS, 0, (LPARAM)copy);
 }
 
-// Список «корневых» gguf-моделей в llm\models (частями split берётся -00001-of-).
-static std::vector<std::wstring> ListModels() {
-    std::vector<std::wstring> out;
-    std::wstring dir = LlmDir() + L"\\models";
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((dir + L"\\*.gguf").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return out;
-    do {
-        std::wstring n = fd.cFileName;
-        if (n.find(L"-0000") != std::wstring::npos &&
-            n.find(L"-00001-of-") == std::wstring::npos) continue; // пропустить части split
-        out.push_back(dir + L"\\" + n);
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    return out;
-}
 static std::wstring FindModelPath() {
     if (!gModelSel.empty() && FileExists(gModelSel)) return gModelSel;
     std::wstring dir = LlmDir() + L"\\models";
@@ -533,11 +513,7 @@ static void RefreshLicUi() {
 
 // Перерисовка всех текстов при смене языка.
 static void RefreshAllTexts() {
-#ifdef SVoyAI_PRO
-    const wchar_t* proTag = L" Pro";
-#else
     const wchar_t* proTag = L"";
-#endif
     SetWindowTextW(gHTitle, (std::wstring(APP_NAME) + proTag + L" v" + APP_VERSION).c_str());
     std::wstring title = std::wstring(APP_NAME) + proTag + L" v" + APP_VERSION +
                          T(L" — приватный ИИ-ассистент на вашем ПК",
@@ -575,9 +551,6 @@ static void RefreshAllTexts() {
 
     // заголовок раздела + подписи полей параметров модели
     SetWindowTextW(gHModelHeading, gLang == 0 ? L"Настройки ИИ-модели" : L"AI model settings");
-#ifdef SVoyAI_PRO
-    if (gHModelLabel) SetWindowTextW(gHModelLabel, gLang == 0 ? L"Модель:" : L"Model:");
-#endif
     SetWindowTextW(gHTempLabel,    gLang == 0 ? L"Температура:" : L"Temperature:");
     SetWindowTextW(gHCtxLabel,     gLang == 0 ? L"Контекст (токенов):" : L"Context (tokens):");
     SetWindowTextW(gHMaxTokLabel,  gLang == 0 ? L"Макс. токенов:" : L"Max tokens:");
@@ -585,17 +558,6 @@ static void RefreshAllTexts() {
     RefreshLicUi();
     RefreshModelState();
 
-#ifdef SVoyAI_PRO
-    std::wstring about = gLang == 0
-        ? std::wstring(L"«Свой ИИ Pro» v") + APP_VERSION + L" — приватный ИИ-ассистент.\n"
-          L"Издание Pro: все функции уже открыты без ключа —\n"
-          L"саммари, свои модели (любой GGUF), приоритетные обновления.\n"
-          L"Вся переписка остаётся на вашем компьютере, без облака и аккаунтов."
-        : std::wstring(L"Svoy AI Pro v") + APP_VERSION + L" — private AI assistant.\n"
-          L"Pro edition: all features unlocked without a key —\n"
-          L"summary, custom models (any GGUF), priority updates.\n"
-          L"All chats stay on your computer, without cloud or accounts.";
-#else
     std::wstring about = gLang == 0
         ? std::wstring(L"«Свой ИИ» v") + APP_VERSION + L" — приватный ИИ-ассистент.\n"
           L"Вся переписка и саммари остаются на вашем компьютере:\n"
@@ -609,7 +571,6 @@ static void RefreshAllTexts() {
           L"without cloud or accounts.\n"
           L"Free: chat.  Pro (" + std::wstring(PRO_PRICE) + L", one-time): summary,\n"
           L"custom models, priority updates.";
-#endif
     SetWindowTextW(gHAbout, about.c_str());
 
     SetStatusText(gLastStatus.empty() ? T(L"Готово.", L"Ready.") : gLastStatus);
@@ -1132,6 +1093,25 @@ static bool StartLlamaServer(int ngl) {
     return false;
 }
 
+// Убить все процесс llama-server.exe — освобождает порт 8765 и GPU-память
+// от «зомби»-сервера (например, если предыдущий экземпляр не завершился).
+static void KillLlamaServers() {
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W pe = { sizeof(pe) };
+    int killed = 0;
+    if (Process32FirstW(hSnap, &pe)) {
+        do {
+            if (wcscmp(pe.szExeFile, L"llama-server.exe") == 0) {
+                HANDLE hp = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+                if (hp) { TerminateProcess(hp, 0); CloseHandle(hp); killed++; }
+            }
+        } while (Process32NextW(hSnap, &pe));
+    }
+    CloseHandle(hSnap);
+    if (killed) { DLog(L"server: killed " + std::to_wstring(killed) + L" zombie llama-server"); Sleep(600); }
+}
+
 static void ServerThread() {
     DLog(L"server: thread start");
     if (ServerHealthy()) {
@@ -1154,23 +1134,28 @@ static void ServerThread() {
         PostMessageW(gHMain, WM_APP_NO_MODEL, 0, 0);
         return;
     }
-    DLog(L"server: starting ngl=99");
-    PostStatus(T(L"Запускаю сервер (GPU-режим)…", L"Starting server (GPU mode)…"));
-    if (StartLlamaServer(99)) {
-        DLog(L"server: ready ngl=99");
-        gServerReady = true;
-        PostStatus(T(L"Сервер готов. Можно задавать вопросы — всё считается на вашем ПК.",
-                      L"Server ready. Ask away — everything runs on your PC."));
-        return;
-    }
-    DLog(L"server: ngl=99 failed, trying ngl=0");
-    PostStatus(T(L"GPU-режим не завёлся — пробую CPU-режим (может быть медленнее)…",
-                  L"GPU mode failed — trying CPU mode (may be slower)…"));
-    if (StartLlamaServer(0)) {
-        DLog(L"server: ready ngl=0");
-        gServerReady = true;
-        PostStatus(T(L"Сервер готов (CPU-режим).", L"Server ready (CPU mode)."));
-        return;
+    KillLlamaServers();   // освободить порт и GPU-память от зомби
+    for (int round = 1; round <= 2; round++) {
+        DLog(L"server: round " + std::to_wstring(round) + L" ngl=99");
+        PostStatus(round == 1
+            ? T(L"Запускаю сервер (GPU-режим)…", L"Starting server (GPU mode)…")
+            : T(L"Повторный запуск сервера (GPU-режим)…", L"Retrying server (GPU mode)…"));
+        if (StartLlamaServer(99)) {
+            DLog(L"server: ready ngl=99");
+            gServerReady = true;
+            PostStatus(T(L"Сервер готов. Можно задавать вопросы — всё считается на вашем ПК.",
+                          L"Server ready. Ask away — everything runs on your PC."));
+            return;
+        }
+        PostStatus(T(L"GPU-режим не завёлся — пробую CPU-режим (может быть медленнее)…",
+                      L"GPU mode failed — trying CPU mode (may be slower)…"));
+        if (StartLlamaServer(0)) {
+            DLog(L"server: ready ngl=0");
+            gServerReady = true;
+            PostStatus(T(L"Сервер готов (CPU-режим).", L"Server ready (CPU mode)."));
+            return;
+        }
+        if (round == 1) { KillLlamaServers(); Sleep(800); }
     }
     DLog(L"server: all attempts failed");
     PostStatus(T(L"Сервер не запустился. Проверьте свободную память и перезапустите из «Настроек».",
@@ -1239,10 +1224,6 @@ static void LayoutTab() {
     // параметры ИИ-модели
     Place(gHModelHeading, 24, 186, 600, 20, set);
     int moOff = gPro ? 34 : 0;   // Pro: строка выбора модели над параметрами
-#ifdef SVoyAI_PRO
-    Place(gHModelLabel,   24, 216, 120, 22, set);
-    Place(gHModelCombo,  150, 214, 430, 220, set);
-#endif
     Place(gHTempLabel,    24, 216 + moOff, 180, 22, set);
     Place(gHTempEdit,    210, 214 + moOff, 90, 24, set);
     Place(gHCtxLabel,     24, 248 + moOff, 180, 22, set);
@@ -1252,19 +1233,11 @@ static void LayoutTab() {
     Place(gHBtnApplyModel, 24, 314 + moOff, 320, 34, set);
     Place(gHBtnDownload, 24, 360 + moOff, 420, 34, set);
     Place(gHBtnRestart,  24, 398 + moOff, 420, 34, set);
-#ifdef SVoyAI_PRO
-    // Pro-сборка: ключ не нужен — кнопки покупки/активации скрыты
-    Place(gHBtnBuy,       24, 436 + moOff, 420, 34, false);
-    Place(gHBtnActivate,  24, 474 + moOff, 420, 34, false);
-    Place(gHBtnRemoveKey, 24, 512 + moOff, 420, 34, false);
-    Place(gHAbout,       24, 440 + moOff, 900, 156, set);
-#else
     Place(gHBtnBuy,       24, 436, 420, 34, set);
     // кнопки ключа убраны по просьбе пользователя
     Place(gHBtnActivate,  24, 474, 420, 34, false);
     Place(gHBtnRemoveKey, 24, 512, 420, 34, false);
     Place(gHAbout,       24, 480, 900, 156, set);
-#endif
 }
 
 // ------------------------------------------------------------------ chat input subclass (Enter = отправить)
@@ -1277,18 +1250,6 @@ static LRESULT CALLBACK ChatInputProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     return CallWindowProcW(gOrigChatInput, h, m, w, l);
-}
-
-// Комбобокс выбора модели: тёмный фон выбранного элемента и списка.
-static WNDPROC gOrigComboProc = NULL;
-static LRESULT CALLBACK ComboProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (m == WM_CTLCOLORSTATIC || m == WM_CTLCOLORLISTBOX || m == WM_CTLCOLOREDIT) {
-        HDC dc = (HDC)w;
-        SetTextColor(dc, C_TEXT);
-        SetBkColor(dc, C_EDIT);
-        return (LRESULT)gBrushEdit;
-    }
-    return CallWindowProcW(gOrigComboProc, h, m, w, l);
 }
 
 // ------------------------------------------------------------------ rounded edit borders (parent paint)
@@ -1407,22 +1368,6 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         // настройки ИИ-модели: температура, контекст, максимум токенов
         gHModelHeading = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 186, 600, 20, h, NULL, hi, NULL);
         SendMessageW(gHModelHeading, WM_SETFONT, (WPARAM)gFont, TRUE);
-#ifdef SVoyAI_PRO
-        // выбор модели (Pro): список gguf-моделей в llm\models
-        gHModelLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 216, 120, 22, h, NULL, hi, NULL);
-        SendMessageW(gHModelLabel, WM_SETFONT, (WPARAM)gFont, TRUE);
-        gHModelCombo = CreateWindowExW(0, L"COMBOBOX", L"",
-            WS_CHILD | WS_VSCROLL | CBS_DROPDOWN | WS_TABSTOP,
-            150, 214, 430, 220, h, NULL, hi, NULL);
-        SendMessageW(gHModelCombo, WM_SETFONT, (WPARAM)gFont, TRUE);
-        NoTheme(gHModelCombo);
-        gOrigComboProc = (WNDPROC)SetWindowLongPtrW(gHModelCombo, GWLP_WNDPROC, (LONG_PTR)ComboProc);
-        {   // сделать блок-редактор read-only (выбор только из списка)
-            COMBOBOXINFO ci; memset(&ci, 0, sizeof(ci)); ci.cbSize = sizeof(ci);
-            if (GetComboBoxInfo(gHModelCombo, &ci) && ci.hwndItem)
-                SendMessageW(ci.hwndItem, EM_SETREADONLY, (WPARAM)TRUE, 0);
-        }
-#endif
         gHTempLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 216, 180, 22, h, NULL, hi, NULL);
         gHCtxLabel  = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 248, 180, 22, h, NULL, hi, NULL);
         gHMaxTokLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 280, 180, 22, h, NULL, hi, NULL);
@@ -1460,21 +1405,6 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         { char b[32]; snprintf(b, sizeof(b), "%.2f", gTemp); SetWindowTextW(gHTempEdit, A2W(b).c_str()); }
         SetWindowTextW(gHCtxEdit, std::to_wstring(gCtx).c_str());
         SetWindowTextW(gHMaxTokEdit, std::to_wstring(gMaxTok).c_str());
-#ifdef SVoyAI_PRO
-        // заполнить список моделей (Pro)
-        if (gHModelCombo) {
-            SendMessageW(gHModelCombo, CB_RESETCONTENT, 0, 0);
-            int sel = -1, i = 0;
-            for (auto& m : ListModels()) {
-                std::wstring fn = m.substr(m.find_last_of(L'\\') + 1);
-                int idx = (int)SendMessageW(gHModelCombo, CB_ADDSTRING, 0, (LPARAM)fn.c_str());
-                if (!gModelSel.empty() && _wcsicmp(gModelSel.c_str(), m.c_str()) == 0) sel = idx;
-                i++;
-            }
-            if (sel >= 0) SendMessageW(gHModelCombo, CB_SETCURSEL, sel, 0);
-            else if (i > 0) SendMessageW(gHModelCombo, CB_SETCURSEL, 0, 0);
-        }
-#endif
         LoadLicense();
         RefreshAllTexts();
         LayoutTab();
@@ -1516,14 +1446,6 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             SetBkColor(dc, C_BG);
             return (LRESULT)gBrushBg;
         }
-#ifdef SVoyAI_PRO
-        // комбобокс выбора модели и его дочерний статик — тёмный фон
-        if (ctrl == gHModelCombo || (ctrl && GetParent(ctrl) == gHModelCombo)) {
-            SetTextColor(dc, C_TEXT);
-            SetBkColor(dc, C_EDIT);
-            return (LRESULT)gBrushEdit;
-        }
-#endif
         SetTextColor(dc, C_MUTED);
         SetBkColor(dc, C_BG);
         return (LRESULT)gBrushBg;
@@ -1594,27 +1516,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             { char b[32]; snprintf(b, sizeof(b), "%.2f", gTemp); SetWindowTextW(gHTempEdit, A2W(b).c_str()); }
             SetWindowTextW(gHCtxEdit, std::to_wstring(gCtx).c_str());
             SetWindowTextW(gHMaxTokEdit, std::to_wstring(gMaxTok).c_str());
-            // выбор модели (Pro)
-            std::wstring oldModel = gModelSel;
-#ifdef SVoyAI_PRO
-            if (gHModelCombo) {
-                int sel = (int)SendMessageW(gHModelCombo, CB_GETCURSEL, 0, 0);
-                if (sel >= 0) {
-                    std::vector<std::wstring> models = ListModels();
-                    if (sel < (int)models.size()) gModelSel = models[sel];
-                }
-            }
-#endif
             SaveConfig();
-            bool modelChanged = (gModelSel != oldModel);
-            if (gCtx != oldCtx || modelChanged) {
+            if (gCtx != oldCtx) {
                 if (gSrvProc) { TerminateProcess(gSrvProc, 0); CloseHandle(gSrvProc); gSrvProc = NULL; }
                 gServerReady = false;
-                SetStatusText(modelChanged
-                    ? T(L"Настройки сохранены. Модель изменилась — перезапускаю сервер…",
-                        L"Settings saved. Model changed — restarting server…")
-                    : T(L"Настройки сохранены. Контекст изменился — перезапускаю сервер…",
-                        L"Settings saved. Context changed — restarting server…"));
+                SetStatusText(T(L"Настройки сохранены. Контекст изменился — перезапускаю сервер…",
+                                 L"Settings saved. Context changed — restarting server…"));
                 std::thread(ServerThread).detach();
             } else {
                 SetStatusText(T(L"Настройки ИИ-модели сохранены.", L"AI model settings saved."));
