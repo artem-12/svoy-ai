@@ -117,6 +117,8 @@ static bool gPro = false;
 static double gTemp = 0.7;         // температура сэмплирования (0..2)
 static int    gCtx = 4096;         // размер контекста модели (токенов)
 static int    gMaxTok = 1200;      // максимум токенов в ответе
+static std::wstring gModelSel;     // выбранная модель (Pro); пусто = авто-поиск
+static HWND gHModelCombo = NULL, gHModelLabel = NULL;
 static bool gServerReady = false;
 static bool gBusy = false;
 static bool gDownloading = false;      // LLM model
@@ -185,6 +187,9 @@ static LRESULT CALLBACK BtnProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return CallWindowProcW(gOrigBtnProc, h, m, w, l);
 }
 
+static double gScale = 1.0;                 // масштаб интерфейса (DPI/96)
+static int S(int v) { return (int)(v * gScale + 0.5); }   // отмасштабировать координату
+
 static void DrawButton(DRAWITEMSTRUCT* di, BtnInfo* bi) {
     HDC hdc = di->hDC;
     RECT r = di->rcItem;
@@ -225,7 +230,7 @@ static void DrawButton(DRAWITEMSTRUCT* di, BtnInfo* bi) {
     sf.SetAlignment(Gdiplus::StringAlignmentCenter);
     sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
     Gdiplus::FontFamily ff(L"Segoe UI");
-    float fs = (bi->kind == BK_PRIMARY || bi->kind == BK_SEGMENT) ? 10.5f : 10.0f;
+    float fs = ((bi->kind == BK_PRIMARY || bi->kind == BK_SEGMENT) ? 10.5f : 10.0f) * (float)gScale;
     Gdiplus::Font font(&ff, fs, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     g.DrawString(bi->text.c_str(), -1, &font,
                  Gdiplus::RectF((Gdiplus::REAL)r.left, (Gdiplus::REAL)r.top,
@@ -363,7 +368,8 @@ static void SaveConfig() {
     std::wstring s = L"lang=" + std::to_wstring(gLang) + L"\n"
                    + L"temp=" + std::to_wstring(gTemp) + L"\n"
                    + L"ctx=" + std::to_wstring(gCtx) + L"\n"
-                   + L"maxtok=" + std::to_wstring(gMaxTok) + L"\n";
+                   + L"maxtok=" + std::to_wstring(gMaxTok) + L"\n"
+                   + L"model=" + gModelSel + L"\n";
     WriteFileBytes(AppDataDir() + L"\\config.txt", W2A(s));
 }
 static void ClampModelParams() {
@@ -387,6 +393,13 @@ static void LoadConfig() {
         gTemp = ParseNum(s, L"temp", 0.7);
         gCtx = (int)ParseNum(s, L"ctx", 4096);
         gMaxTok = (int)ParseNum(s, L"maxtok", 1200);
+        size_t mp = s.find(L"model=");
+        if (mp != std::wstring::npos) {
+            size_t ms = mp + 6;
+            size_t me = s.find(L'\n', ms);
+            if (me == std::wstring::npos) me = s.size();
+            gModelSel = s.substr(ms, me - ms);
+        }
     }
     ClampModelParams();
 }
@@ -448,7 +461,24 @@ static void PostStatus(const std::wstring& s) {
     PostMessageW(gHMain, WM_APP_STATUS, 0, (LPARAM)copy);
 }
 
+// Список «корневых» gguf-моделей в llm\models (частями split берётся -00001-of-).
+static std::vector<std::wstring> ListModels() {
+    std::vector<std::wstring> out;
+    std::wstring dir = LlmDir() + L"\\models";
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*.gguf").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return out;
+    do {
+        std::wstring n = fd.cFileName;
+        if (n.find(L"-0000") != std::wstring::npos &&
+            n.find(L"-00001-of-") == std::wstring::npos) continue; // пропустить части split
+        out.push_back(dir + L"\\" + n);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return out;
+}
 static std::wstring FindModelPath() {
+    if (!gModelSel.empty() && FileExists(gModelSel)) return gModelSel;
     std::wstring dir = LlmDir() + L"\\models";
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dir + L"\\*.gguf").c_str(), &fd);
@@ -534,6 +564,9 @@ static void RefreshAllTexts() {
 
     // заголовок раздела + подписи полей параметров модели
     SetWindowTextW(gHModelHeading, gLang == 0 ? L"Настройки ИИ-модели" : L"AI model settings");
+#ifdef SVoyAI_PRO
+    if (gHModelLabel) SetWindowTextW(gHModelLabel, gLang == 0 ? L"Модель:" : L"Model:");
+#endif
     SetWindowTextW(gHTempLabel,    gLang == 0 ? L"Температура:" : L"Temperature:");
     SetWindowTextW(gHCtxLabel,     gLang == 0 ? L"Контекст (токенов):" : L"Context (tokens):");
     SetWindowTextW(gHMaxTokLabel,  gLang == 0 ? L"Макс. токенов:" : L"Max tokens:");
@@ -986,7 +1019,7 @@ static void RichAppend(HWND h, const std::wstring& text, COLORREF color, bool bo
     cf.crTextColor = color;
     cf.dwEffects = bold ? CFE_BOLD : 0;
     lstrcpyn(cf.szFaceName, L"Segoe UI", LF_FACESIZE);
-    cf.yHeight = 10 * 20;
+    cf.yHeight = (int)(10 * gScale) * 20;
     int len = GetWindowTextLengthW(h);
     SendMessageW(h, EM_SETSEL, (WPARAM)len, (LPARAM)len);
     SendMessageW(h, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
@@ -1169,7 +1202,7 @@ static void DownloadThread() {
 // ------------------------------------------------------------------ tabs layout
 
 static void Place(HWND h, int x, int y, int w, int ht, bool show) {
-    SetWindowPos(h, NULL, x, y, w, ht, SWP_NOZORDER | (show ? SWP_SHOWWINDOW : 0));
+    SetWindowPos(h, NULL, S(x), S(y), S(w), S(ht), SWP_NOZORDER | (show ? SWP_SHOWWINDOW : 0));
     if (!show) ShowWindow(h, SW_HIDE);
 }
 static void LayoutTab() {
@@ -1194,21 +1227,26 @@ static void LayoutTab() {
     Place(gHLicStatus,   24, 156, 900, 22, set);
     // параметры ИИ-модели
     Place(gHModelHeading, 24, 186, 600, 20, set);
-    Place(gHTempLabel,    24, 216, 180, 22, set);
-    Place(gHTempEdit,    210, 214, 90, 24, set);
-    Place(gHCtxLabel,     24, 248, 180, 22, set);
-    Place(gHCtxEdit,     210, 246, 90, 24, set);
-    Place(gHMaxTokLabel,  24, 280, 180, 22, set);
-    Place(gHMaxTokEdit,   210, 278, 90, 24, set);
-    Place(gHBtnApplyModel, 24, 314, 320, 34, set);
-    Place(gHBtnDownload, 24, 360, 420, 34, set);
-    Place(gHBtnRestart,  24, 398, 420, 34, set);
+    int moOff = gPro ? 34 : 0;   // Pro: строка выбора модели над параметрами
+#ifdef SVoyAI_PRO
+    Place(gHModelLabel,   24, 216, 120, 22, set);
+    Place(gHModelCombo,  150, 214, 430, 220, set);
+#endif
+    Place(gHTempLabel,    24, 216 + moOff, 180, 22, set);
+    Place(gHTempEdit,    210, 214 + moOff, 90, 24, set);
+    Place(gHCtxLabel,     24, 248 + moOff, 180, 22, set);
+    Place(gHCtxEdit,     210, 246 + moOff, 90, 24, set);
+    Place(gHMaxTokLabel,  24, 280 + moOff, 180, 22, set);
+    Place(gHMaxTokEdit,   210, 278 + moOff, 90, 24, set);
+    Place(gHBtnApplyModel, 24, 314 + moOff, 320, 34, set);
+    Place(gHBtnDownload, 24, 360 + moOff, 420, 34, set);
+    Place(gHBtnRestart,  24, 398 + moOff, 420, 34, set);
 #ifdef SVoyAI_PRO
     // Pro-сборка: ключ не нужен — кнопки покупки/активации скрыты
-    Place(gHBtnBuy,       24, 436, 420, 34, false);
-    Place(gHBtnActivate,  24, 474, 420, 34, false);
-    Place(gHBtnRemoveKey, 24, 512, 420, 34, false);
-    Place(gHAbout,       24, 440, 900, 156, set);
+    Place(gHBtnBuy,       24, 436 + moOff, 420, 34, false);
+    Place(gHBtnActivate,  24, 474 + moOff, 420, 34, false);
+    Place(gHBtnRemoveKey, 24, 512 + moOff, 420, 34, false);
+    Place(gHAbout,       24, 440 + moOff, 900, 156, set);
 #else
     Place(gHBtnBuy,       24, 436, 420, 34, set);
     // кнопки ключа убраны по просьбе пользователя
@@ -1268,10 +1306,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         gBrushBg = CreateSolidBrush(C_BG);
         gBrushEdit = CreateSolidBrush(C_EDIT);
 
-        gFont = CreateFontW(-13, 0, 0, 0, 0, FALSE, FALSE, FALSE,
+        gFont = CreateFontW((int)(-13 * gScale), 0, 0, 0, 0, FALSE, FALSE, FALSE,
                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                             CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-        gFontTitle = CreateFontW(-19, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        gFontTitle = CreateFontW((int)(-19 * gScale), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                             CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
 
@@ -1284,23 +1322,23 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
         // верх: название + переключатель языка
         gHTitle = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT,
-                                  16, 12, 500, 30, h, NULL, hi, NULL);
+                                  S(16), S(12), S(500), S(30), h, NULL, hi, NULL);
         SendMessageW(gHTitle, WM_SETFONT, (WPARAM)gFontTitle, TRUE);
 
         int biLang = AddBtn(BK_LANG, L"EN");
-        HWND hLang = MakeBtn(hi, 884, 12, 76, 30, IDC_LANG, biLang, BK_LANG);
+        HWND hLang = MakeBtn(hi, S(884), S(12), S(76), S(30), IDC_LANG, biLang, BK_LANG);
 
         // сегменты-вкладки
         const wchar_t* tabsRU[] = { L"Чат", L"Саммари", L"Настройки" };
         const wchar_t* tabsEN[] = { L"Chat", L"Summary", L"Settings" };
         for (int i = 0; i < 3; i++) {
             int idx = AddBtn(BK_SEGMENT, gLang == 0 ? tabsRU[i] : tabsEN[i], i);
-            MakeBtn(hi, 16 + i * 158, 56, 150, 34, 200 + i, idx, BK_SEGMENT);
+            MakeBtn(hi, S(16 + i * 158), S(56), S(150), S(34), 200 + i, idx, BK_SEGMENT);
         }
 
         // статус-бар
         gHStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
-                                   8, 728, 948, 26, h, NULL, hi, NULL);
+                                   S(8), S(728), S(948), S(26), h, NULL, hi, NULL);
         SendMessageW(gHStatus, WM_SETFONT, (WPARAM)gFont, TRUE);
 
         // --- вкладка «Чат»
@@ -1310,6 +1348,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             WS_VSCROLL | WS_HSCROLL | ES_DISABLENOSCROLL,
             16, 100, 932, 520, h, NULL, hi, NULL);
         SendMessageW(gHChatLog, EM_SETBKGNDCOLOR, 0, (LPARAM)C_EDIT);
+        SendMessageW(gHChatLog, WM_SETFONT, (WPARAM)gFont, TRUE);   // кириллица по умолчанию
         gHChatInput = CreateWindowExW(0, L"EDIT", L"",
             WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP,
             16, 632, 744, 80, h, NULL, hi, NULL);
@@ -1342,6 +1381,15 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         // настройки ИИ-модели: температура, контекст, максимум токенов
         gHModelHeading = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 186, 600, 20, h, NULL, hi, NULL);
         SendMessageW(gHModelHeading, WM_SETFONT, (WPARAM)gFont, TRUE);
+#ifdef SVoyAI_PRO
+        // выбор модели (Pro): список gguf-моделей в llm\models
+        gHModelLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 216, 120, 22, h, NULL, hi, NULL);
+        SendMessageW(gHModelLabel, WM_SETFONT, (WPARAM)gFont, TRUE);
+        gHModelCombo = CreateWindowExW(0, L"COMBOBOX", L"",
+            WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST | WS_TABSTOP,
+            150, 214, 430, 220, h, NULL, hi, NULL);
+        SendMessageW(gHModelCombo, WM_SETFONT, (WPARAM)gFont, TRUE);
+#endif
         gHTempLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 216, 180, 22, h, NULL, hi, NULL);
         gHCtxLabel  = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 248, 180, 22, h, NULL, hi, NULL);
         gHMaxTokLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 24, 280, 180, 22, h, NULL, hi, NULL);
@@ -1376,6 +1424,21 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         { char b[32]; snprintf(b, sizeof(b), "%.2f", gTemp); SetWindowTextW(gHTempEdit, A2W(b).c_str()); }
         SetWindowTextW(gHCtxEdit, std::to_wstring(gCtx).c_str());
         SetWindowTextW(gHMaxTokEdit, std::to_wstring(gMaxTok).c_str());
+#ifdef SVoyAI_PRO
+        // заполнить список моделей (Pro)
+        if (gHModelCombo) {
+            SendMessageW(gHModelCombo, CB_RESETCONTENT, 0, 0);
+            int sel = -1, i = 0;
+            for (auto& m : ListModels()) {
+                std::wstring fn = m.substr(m.find_last_of(L'\\') + 1);
+                int idx = (int)SendMessageW(gHModelCombo, CB_ADDSTRING, 0, (LPARAM)fn.c_str());
+                if (!gModelSel.empty() && _wcsicmp(gModelSel.c_str(), m.c_str()) == 0) sel = idx;
+                i++;
+            }
+            if (sel >= 0) SendMessageW(gHModelCombo, CB_SETCURSEL, sel, 0);
+            else if (i > 0) SendMessageW(gHModelCombo, CB_SETCURSEL, 0, 0);
+        }
+#endif
         LoadLicense();
         RefreshAllTexts();
         LayoutTab();
@@ -1422,16 +1485,24 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return (LRESULT)gBrushBg;
     }
 
+    case WM_CTLCOLORLISTBOX: {
+        HDC dc = (HDC)w;
+        SetTextColor(dc, C_TEXT);
+        SetBkColor(dc, C_EDIT);
+        return (LRESULT)gBrushEdit;
+    }
+
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(h, &ps);
-        DrawEditBorder(hdc, gHChatLog);
-        DrawEditBorder(hdc, gHChatInput);
-        DrawEditBorder(hdc, gHSumIn);
-        DrawEditBorder(hdc, gHSumOut);
-        DrawEditBorder(hdc, gHTempEdit);
-        DrawEditBorder(hdc, gHCtxEdit);
-        DrawEditBorder(hdc, gHMaxTokEdit);
+        // тонкие рамки полей убраны по просьбе пользователя
+        // DrawEditBorder(hdc, gHChatLog);
+        // DrawEditBorder(hdc, gHChatInput);
+        // DrawEditBorder(hdc, gHSumIn);
+        // DrawEditBorder(hdc, gHSumOut);
+        // DrawEditBorder(hdc, gHTempEdit);
+        // DrawEditBorder(hdc, gHCtxEdit);
+        // DrawEditBorder(hdc, gHMaxTokEdit);
         EndPaint(h, &ps);
         return 0;
     }
@@ -1479,12 +1550,27 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             { char b[32]; snprintf(b, sizeof(b), "%.2f", gTemp); SetWindowTextW(gHTempEdit, A2W(b).c_str()); }
             SetWindowTextW(gHCtxEdit, std::to_wstring(gCtx).c_str());
             SetWindowTextW(gHMaxTokEdit, std::to_wstring(gMaxTok).c_str());
+            // выбор модели (Pro)
+            std::wstring oldModel = gModelSel;
+#ifdef SVoyAI_PRO
+            if (gHModelCombo) {
+                int sel = (int)SendMessageW(gHModelCombo, CB_GETCURSEL, 0, 0);
+                if (sel >= 0) {
+                    std::vector<std::wstring> models = ListModels();
+                    if (sel < (int)models.size()) gModelSel = models[sel];
+                }
+            }
+#endif
             SaveConfig();
-            if (gCtx != oldCtx) {
+            bool modelChanged = (gModelSel != oldModel);
+            if (gCtx != oldCtx || modelChanged) {
                 if (gSrvProc) { TerminateProcess(gSrvProc, 0); CloseHandle(gSrvProc); gSrvProc = NULL; }
                 gServerReady = false;
-                SetStatusText(T(L"Настройки сохранены. Контекст изменился — перезапускаю сервер…",
-                                L"Settings saved. Context changed — restarting server…"));
+                SetStatusText(modelChanged
+                    ? T(L"Настройки сохранены. Модель изменилась — перезапускаю сервер…",
+                        L"Settings saved. Model changed — restarting server…")
+                    : T(L"Настройки сохранены. Контекст изменился — перезапускаю сервер…",
+                        L"Settings saved. Context changed — restarting server…"));
                 std::thread(ServerThread).detach();
             } else {
                 SetStatusText(T(L"Настройки ИИ-модели сохранены.", L"AI model settings saved."));
@@ -1600,6 +1686,17 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 // ------------------------------------------------------------------ entry point
 
 int wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
+    // DPI-awareness + масштаб интерфейса под плотность экрана
+    {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        typedef BOOL(WINAPI* SetCtxFn)(DPI_AWARENESS_CONTEXT);
+        SetCtxFn setCtx = (SetCtxFn)(void*)GetProcAddress(u32, "SetProcessDpiAwarenessContext");
+        if (setCtx) setCtx((DPI_AWARENESS_CONTEXT)-4);   // PER_MONITOR_AWARE_V2
+        HDC sc = GetDC(NULL);
+        int dpi = GetDeviceCaps(sc, LOGPIXELSY);
+        ReleaseDC(NULL, sc);
+        if (dpi > 0 && dpi != 96) gScale = (double)dpi / 96.0;
+    }
     WNDCLASSEXW wc = { sizeof(wc) };
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = WndProc;
@@ -1617,7 +1714,7 @@ int wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                                      : L" — private AI assistant on your PC");
     HWND h = CreateWindowExW(0, L"SvoyAIWnd", title.c_str(),
                              WS_OVERLAPPEDWINDOW,
-                             CW_USEDEFAULT, CW_USEDEFAULT, 980, 800,
+                             CW_USEDEFAULT, CW_USEDEFAULT, S(980), S(800),
                              NULL, NULL, hInst, NULL);
     ShowWindow(h, SW_SHOW);
     UpdateWindow(h);
