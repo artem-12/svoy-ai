@@ -1576,7 +1576,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             int cw = LOWORD(l), ch = HIWORD(l);
             if (cw > 200 && ch > 200) {
                 double sx = (double)cw / gBaseClientW;
-                gWinScale = sx;
+                double sy = (double)ch / gBaseClientH;
+                double s = sx < sy ? sx : sy;   // берём меньший коэффициент, чтобы всё влазило
+                gWinScale = s;
                 if (gWinScale < 0.6) gWinScale = 0.6;
                 if (gWinScale > 2.5) gWinScale = 2.5;
                 RescaleFonts();
