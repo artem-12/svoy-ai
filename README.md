@@ -3,9 +3,6 @@
 Local AI assistant: chat and summaries on the **Qwen2.5-7B-Instruct (Q4_K_M)** model
 via **llama.cpp** (Vulkan). Everything runs on the user's PC, no cloud.
 
-This is product №3 from the market analysis (see chat of 22.12.2026): "local AI helper
-without cloud" — people are tired of subscriptions; a one-time purchase + privacy = a selling point.
-
 ## Screenshots
 
 **Chat** — a private conversation with the local model; the token and context counter sits at the bottom:
@@ -16,14 +13,14 @@ without cloud" — people are tired of subscriptions; a one-time purchase + priv
 
 ![Summary](screenshots/summary.png)
 
-**Settings** — model selection, server controls, license and the Pro purchase:
+**Settings** — model selection, server controls and license:
 
 ![Settings](screenshots/settings.png)
 
 ## What's inside
 | Component | Description |
 |---|---|
-| `src/gui.cpp` | Win32 GUI (Unicode, C++17, GDI+): Chat / Summary / Settings tabs, dark theme, RU/EN toggle, freemium, license |
+| `src/gui.cpp` | Win32 GUI (Unicode, C++17, GDI+): Chat / Summary / Settings tabs, dark theme, RU/EN toggle, license |
 | `src/gui-pro.cpp` | Pro source (local only, gitignored): the same UI with the `SVoyAI_PRO` feature set (model picker, summary, custom models) |
 | `llm/` | llama-server.exe (Vulkan x64, build b13368) + DLLs + `models/` |
 | `res/` | app.rc, app.manifest, app.ico |
@@ -62,25 +59,6 @@ The installer does NOT contain the model (Qwen2.5-7B ~4.4 GB) — it is download
 the program on first run ("Download model" button, progress in the status bar). This keeps
 the installer ~35 MB and gives an honest first-run experience.
 
-## Sales model (freemium, one-time purchase)
-**FREE** — chat with a local model. Free, unlimited. This is the funnel: the program is
-shared, people "try" private AI.
-
-**PRO — 500 ₽, one-time, no subscription.** Unlocks:
-- text summaries (the main monetization feature);
-- custom models (any GGUF — power users);
-- priority updates.
-
-Sales channels (in launch order):
-1. **Your own site/landing page** + payment (YuKassa/Stripe) — key issued automatically.
-2. **Gumroad / Payhip** — for the international market, key issuance out of the box.
-3. Software marketplaces (where WinSweep and other products already live).
-4. Built-in upsell: the "Summary" button without a key → purchase dialog (already in the GUI).
-
-Key issuance process: `python tools/keygen.py -Count 100 -OutFile sold-keys.txt` →
-keys in a file; after payment we send the key to the buyer (manually or automatically),
-they activate it in "Settings". Keys are validated offline by a checksum (no server).
-
 ## Two versions for publishing (Free / Pro)
 
 From one source, two builds are made with the `SVoyAI_PRO` compile flag:
@@ -92,9 +70,8 @@ Note: the public `gui.cpp` is Free-only (all `#ifdef SVoyAI_PRO` blocks stripped
 code is kept in the local `src/gui-pro.cpp` (gitignored) and used by `build.ps1 -Pro`.
 
 Publishing:
-- **Free → GitHub** (free): `release\free\` — svoyai.exe / svoyai-setup-1.3.exe.
-- **Pro → DobroFile** (paid, 500 ₽): `release\pro\` — svoyai-pro.exe /
-  svoyai-pro-setup-1.3.exe. The buyer gets everything open immediately, no key.
+- **Free → GitHub**: `release\free\` — svoyai.exe / svoyai-setup-1.3.exe.
+- **Pro → DobroFile**: `release\pro\` — svoyai-pro.exe / svoyai-pro-setup-1.3.exe.
 
 Installers: `ISCC setup.iss` (Free) and `ISCC /DPro=1 setup.iss` (Pro).
 
