@@ -6,6 +6,20 @@ via **llama.cpp** (Vulkan). Everything runs on the user's PC, no cloud.
 This is product №3 from the market analysis (see chat of 22.12.2026): "local AI helper
 without cloud" — people are tired of subscriptions; a one-time purchase + privacy = a selling point.
 
+## Screenshots
+
+**Chat** — a private conversation with the local model; the token and context counter sits at the bottom:
+
+![Chat](screenshots/chat.png)
+
+**Summary** — text summarization (a Pro feature):
+
+![Summary](screenshots/summary.png)
+
+**Settings** — model selection, server controls, license and the Pro purchase:
+
+![Settings](screenshots/settings.png)
+
 ## What's inside
 | Component | Description |
 |---|---|
