@@ -203,8 +203,11 @@ static LRESULT CALLBACK BtnProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
 static double gScale = 1.0;                 // масштаб интерфейса (DPI/96)
 static double gWinScale = 1.0;              // доп. масштаб под текущий размер окна
+static double gWinScaleX = 1.0, gWinScaleY = 1.0;  // раздельные масштабы по осям (заполнение окна)
 static int gBaseClientW = 0, gBaseClientH = 0;  // эталонная клиентская область (при создании)
 static int S(int v) { return (int)(v * gScale * gWinScale + 0.5); }   // отмасштабировать координату
+static int Sx(int v) { return (int)(v * gScale * gWinScaleX + 0.5); } // отмасштабировать по ширине
+static int Sy(int v) { return (int)(v * gScale * gWinScaleY + 0.5); } // отмасштабировать по высоте
 
 static void DrawButton(DRAWITEMSTRUCT* di, BtnInfo* bi) {
     HDC hdc = di->hDC;
@@ -1267,7 +1270,7 @@ static void DownloadThread() {
 // ------------------------------------------------------------------ tabs layout
 
 static void Place(HWND h, int x, int y, int w, int ht, bool show) {
-    SetWindowPos(h, NULL, S(x), S(y), S(w), S(ht), SWP_NOZORDER | (show ? SWP_SHOWWINDOW : 0));
+    SetWindowPos(h, NULL, Sx(x), Sy(y), Sx(w), Sy(ht), SWP_NOZORDER | (show ? SWP_SHOWWINDOW : 0));
     if (!show) ShowWindow(h, SW_HIDE);
 }
 static void LayoutTab() {
@@ -1313,14 +1316,14 @@ static void LayoutTab() {
 // Разместить весь интерфейс под текущий размер окна: заголовок, язык, вкладки,
 // статус-бар и элементы активной вкладки. Вызывается при создании и при WM_SIZE.
 static void LayoutAll() {
-    if (gHTitle) SetWindowPos(gHTitle, NULL, S(16), S(12), S(500), S(30), SWP_NOZORDER);
+    if (gHTitle) SetWindowPos(gHTitle, NULL, Sx(16), Sy(12), Sx(500), Sy(30), SWP_NOZORDER);
     HWND hLang = GetDlgItem(gHMain, IDC_LANG);
-    if (hLang) SetWindowPos(hLang, NULL, S(884), S(12), S(76), S(30), SWP_NOZORDER);
+    if (hLang) SetWindowPos(hLang, NULL, Sx(884), Sy(12), Sx(76), Sy(30), SWP_NOZORDER);
     for (int i = 0; i < 3; i++) {
         HWND hb = GetDlgItem(gHMain, 200 + i);
-        if (hb) SetWindowPos(hb, NULL, S(16 + i * 158), S(56), S(150), S(34), SWP_NOZORDER);
+        if (hb) SetWindowPos(hb, NULL, Sx(16 + i * 158), Sy(56), Sx(150), Sy(34), SWP_NOZORDER);
     }
-    if (gHStatus) SetWindowPos(gHStatus, NULL, S(8), S(728), S(948), S(26), SWP_NOZORDER);
+    if (gHStatus) SetWindowPos(gHStatus, NULL, Sx(8), Sy(728), Sx(948), Sy(26), SWP_NOZORDER);
     LayoutTab();
 }
 
@@ -1577,10 +1580,16 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (cw > 200 && ch > 200) {
                 double sx = (double)cw / gBaseClientW;
                 double sy = (double)ch / gBaseClientH;
-                double s = sx < sy ? sx : sy;   // берём меньший коэффициент, чтобы всё влазило
+                double s = sx < sy ? sx : sy;   // меньший коэффициент — для шрифта, чтобы всё влазило
                 gWinScale = s;
                 if (gWinScale < 0.6) gWinScale = 0.6;
                 if (gWinScale > 2.5) gWinScale = 2.5;
+                gWinScaleX = sx;                // раздельные масштабы — чтобы контент заполнял окно
+                gWinScaleY = sy;
+                if (gWinScaleX < 0.6) gWinScaleX = 0.6;
+                if (gWinScaleX > 2.5) gWinScaleX = 2.5;
+                if (gWinScaleY < 0.6) gWinScaleY = 0.6;
+                if (gWinScaleY > 2.5) gWinScaleY = 2.5;
                 RescaleFonts();
                 LayoutAll();
             }
