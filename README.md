@@ -13,21 +13,19 @@ via **llama.cpp** (Vulkan). Everything runs on the user's PC, no cloud.
 
 ![Summary](screenshots/summary.png)
 
-**Settings** — model selection, server controls and license:
+**Settings** — model selection and server controls:
 
 ![Settings](screenshots/settings.png)
 
 ## What's inside
 | Component | Description |
 |---|---|
-| `src/gui.cpp` | Win32 GUI (Unicode, C++17, GDI+): Chat / Summary / Settings tabs, dark theme, RU/EN toggle, license |
+| `src/gui.cpp` | Win32 GUI (Unicode, C++17, GDI+): Chat / Summary / Settings tabs, dark theme, RU/EN toggle |
 | `src/gui-pro.cpp` | Pro source (local only, gitignored): the same UI with the `SVoyAI_PRO` feature set (model picker, summary, custom models) |
 | `llm/` | llama-server.exe (Vulkan x64, build b13368) + DLLs + `models/` |
 | `res/` | app.rc, app.manifest, app.ico |
 | `build.ps1` | MinGW x64 build → `build\svoyai.exe` (Free) / `svoyai-pro.exe` (Pro) |
 | `setup/setup.iss` | Inno Setup installer → `setup\output\svoyai-setup-1.3.exe` |
-| `tools/keygen.py` (+ `keygen.ps1` wrapper) | license key generator |
-| `tools/keycheck.py` | key checker (same algorithm as gui.cpp) |
 | `tools/make-icon.ps1` | icon generator |
 | `setup-model.ps1` | downloads llama.cpp + models into `llm/` (for the dev machine) |
 
@@ -62,9 +60,8 @@ the installer ~35 MB and gives an honest first-run experience.
 ## Two versions for publishing (Free / Pro)
 
 From one source, two builds are made with the `SVoyAI_PRO` compile flag:
-- `build.ps1` → `svoyai.exe` — **Free**: chat; Pro is unlocked by a key.
-- `build.ps1 -Pro` → `svoyai-pro.exe` — **Pro**: all features open immediately,
-  **no key needed** (license buttons hidden, title "SvoyAI Pro").
+- `build.ps1` → `svoyai.exe` — **Free**: chat.
+- `build.ps1 -Pro` → `svoyai-pro.exe` — **Pro**: all features open (title "SvoyAI Pro").
 
 Note: the public `gui.cpp` is Free-only (all `#ifdef SVoyAI_PRO` blocks stripped); the Pro
 code is kept in the local `src/gui-pro.cpp` (gitignored) and used by `build.ps1 -Pro`.
@@ -91,5 +88,3 @@ Installers: `ISCC setup.iss` (Free) and `ISCC /DPro=1 setup.iss` (Pro).
   waits and retries automatically.
 - Split GGUF (2 parts of Q4_K_M) are loaded by passing the first part — llama.cpp picks up
   the second one itself.
-- License key: `SVOY-XXXX-XXXX-XXXX-XXX`, alphabet without I/O/0/1, the checksum matches
-  between `gui.cpp` and `keygen.ps1`.
