@@ -57,7 +57,7 @@ static const wchar_t* APP_VERSION  = L"1.3";   // ← синхронно: app.rc
 static const int       SERVER_PORT = 8765;
 
 // Магазин: ДоброФайл (товар «Свой ИИ Pro»).
-static const wchar_t* BUY_URL   = L"https://dobrofile.ru/?s=e8674462e";
+static const wchar_t* BUY_URL   = L"https://dobrofile.ru/?s=bd29dec0b";
 static const wchar_t* PRO_PRICE = L"400 ₽";
 
 // Модель по умолчанию: Qwen2.5-7B-Instruct Q4_K_M (split GGUF, 2 части).
