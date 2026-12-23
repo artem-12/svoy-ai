@@ -246,7 +246,7 @@ static void DrawButton(DRAWITEMSTRUCT* di, BtnInfo* bi) {
     sf.SetAlignment(Gdiplus::StringAlignmentCenter);
     sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
     Gdiplus::FontFamily ff(L"Segoe UI");
-    float fs = ((bi->kind == BK_PRIMARY || bi->kind == BK_SEGMENT) ? 10.5f : 10.0f) * (float)gScale;
+    float fs = ((bi->kind == BK_PRIMARY || bi->kind == BK_SEGMENT) ? 10.5f : 10.0f) * (float)(gScale * gWinScale);
     Gdiplus::Font font(&ff, fs, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     g.DrawString(bi->text.c_str(), -1, &font,
                  Gdiplus::RectF((Gdiplus::REAL)r.left, (Gdiplus::REAL)r.top,
@@ -1380,6 +1380,28 @@ static void UpdateTokLabel() {
     SetWindowTextW(gHTokLabel, s.c_str());
 }
 
+// Пересоздание шрифтов под текущий масштаб окна + переприсвоение всем элементам.
+static BOOL WINAPI RescaleFontChild(HWND h, LPARAM) {
+    wchar_t cls[64]; GetClassNameW(h, cls, 64);
+    if (wcscmp(cls, L"ScrollBar") == 0) return TRUE;   // полосами прокрутки шрифт не нужен
+    SendMessageW(h, WM_SETFONT, (WPARAM)gFont, TRUE);
+    return TRUE;
+}
+static void RescaleFonts() {
+    if (gFont) { DeleteObject(gFont); gFont = NULL; }
+    if (gFontTitle) { DeleteObject(gFontTitle); gFontTitle = NULL; }
+    double fs = gScale * gWinScale;
+    gFont = CreateFontW((int)(-13 * fs + 0.5), 0, 0, 0, 0, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    gFontTitle = CreateFontW((int)(-19 * fs + 0.5), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    if (gHMain) EnumChildWindows(gHMain, RescaleFontChild, 0);
+    if (gHTitle) SendMessageW(gHTitle, WM_SETFONT, (WPARAM)gFontTitle, TRUE);
+    if (gHMain) InvalidateRect(gHMain, NULL, TRUE);
+}
+
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_CREATE: {
@@ -1434,13 +1456,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         // --- вкладка «Чат»
         LoadLibraryW(L"msftedit.dll");
         gHChatLog = CreateWindowExW(0, MSFTEDIT_CLASS, L"",
-            WS_CHILD | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL |
-            WS_VSCROLL | WS_HSCROLL | ES_DISABLENOSCROLL,
+            WS_CHILD | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
+            WS_VSCROLL | ES_DISABLENOSCROLL,
             16, 100, 932, 520, h, NULL, hi, NULL);
         SendMessageW(gHChatLog, EM_SETBKGNDCOLOR, 0, (LPARAM)C_EDIT);
         SendMessageW(gHChatLog, WM_SETFONT, (WPARAM)gFont, TRUE);   // кириллица по умолчанию
         gHChatInput = CreateWindowExW(0, L"EDIT", L"",
-            WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP,
+            WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP,
             16, 632, 744, 80, h, NULL, hi, NULL);
         SendMessageW(gHChatInput, WM_SETFONT, (WPARAM)gFont, TRUE);
         NoTheme(gHChatInput);
@@ -1557,6 +1579,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 gWinScale = sx;
                 if (gWinScale < 0.6) gWinScale = 0.6;
                 if (gWinScale > 2.5) gWinScale = 2.5;
+                RescaleFonts();
                 LayoutAll();
             }
         }
